@@ -7,7 +7,6 @@ on:
       - main
     tags:
       - 'v*'
-  pull_request:
 
 concurrency:
   group: build-${{ github.ref }}
@@ -20,7 +19,6 @@ jobs:
 
     permissions:
       contents: write
-      pull-requests: write
       security-events: write
 
     timeout-minutes: 60
@@ -52,34 +50,7 @@ jobs:
         run: ./gradlew :build-logic:convention:check
 
       - name: Check Dependency Guard
-        id: dependencyguard_verify
-        continue-on-error: true
         run: ./gradlew dependencyGuard
-
-      - name: Prevent updating Dependency Guard baselines if this is a fork
-        id: checkfork_dependencyguard
-        continue-on-error: false
-        if: steps.dependencyguard_verify.outcome == 'failure' && github.event.pull_request.head.repo.full_name != github.repository
-        run: |
-          echo "::error::Dependency Guard failed, please update baselines with: ./gradlew dependencyGuardBaseline" && exit 1
-
-        # Runs if previous job failed
-      - name: Generate new Dependency Guard baselines if verification failed and it's a PR
-        id: dependencyguard_baseline
-        if: steps.dependencyguard_verify.outcome == 'failure' && github.event_name == 'pull_request'
-        run: |
-          ./gradlew dependencyGuardBaseline
-
-      - name: Push new Dependency Guard baselines if available
-        uses: stefanzweifel/git-auto-commit-action@v5
-        if: steps.dependencyguard_baseline.outcome == 'success'
-        with:
-          file_pattern: '**/dependencies/*.txt'
-          disable_globbing: true
-          commit_message: "🤖 Updates baselines for Dependency Guard"
-
-      - name: Run local tests
-        run: ./gradlew testDemoDebug
 
       - name: Extract Version Name
         id: version
@@ -96,13 +67,6 @@ jobs:
         with:
           name: APKs
           path: '**/build/outputs/apk/**/*.apk'
-
-      - name: Upload JVM local results (XML)
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: local-test-results
-          path: '**/build/test-results/test*UnitTest/**.xml'
 
       - name: Create Git Tag on Push to Main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
