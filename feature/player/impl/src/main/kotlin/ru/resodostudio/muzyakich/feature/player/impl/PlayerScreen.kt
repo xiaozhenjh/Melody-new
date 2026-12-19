@@ -35,7 +35,9 @@ import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,6 +57,8 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -66,13 +70,19 @@ import androidx.media3.common.util.Util
 import androidx.media3.ui.compose.indicators.TimeText
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
+import ru.resodostudio.muzyakich.core.designsystem.component.MuzIconButton
+import ru.resodostudio.muzyakich.core.designsystem.component.MuzIconToggleButton
 import ru.resodostudio.muzyakich.core.designsystem.icon.MuzIcons
+import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.Comment
+import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.Lyrics
 import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.MusicNote
 import ru.resodostudio.muzyakich.core.designsystem.theme.sharedElementTransitionSpec
 import ru.resodostudio.muzyakich.core.model.QueueSong
 import ru.resodostudio.muzyakich.core.model.Song
 import ru.resodostudio.muzyakich.core.ui.util.fadedMarquee
+import ru.resodostudio.muzyakich.feature.player.impl.component.CommentsBottomSheet
 import ru.resodostudio.muzyakich.feature.player.impl.component.FavoriteToggleButton
+import ru.resodostudio.muzyakich.feature.player.impl.component.LyricsPanel
 import ru.resodostudio.muzyakich.feature.player.impl.component.MoreIconButton
 import ru.resodostudio.muzyakich.feature.player.impl.component.PlaybackButtonGroup
 import ru.resodostudio.muzyakich.feature.player.impl.component.PlayerControlButtonGroup
@@ -87,19 +97,31 @@ internal fun PlayerScreen(
 ) {
     val playerUiState by viewModel.playerUiState.collectAsStateWithLifecycle()
     val player by viewModel.player.collectAsStateWithLifecycle()
+    val lyricUiState by viewModel.lyricUiState.collectAsStateWithLifecycle()
+    val commentsUiState by viewModel.commentsUiState.collectAsStateWithLifecycle()
     val activity = LocalActivity.current
+
+    CommentsBottomSheet(
+        state = commentsUiState,
+        onLoadMore = viewModel::loadMoreComments,
+        onDismiss = viewModel::closeComments,
+    )
 
     PlayerScreen(
         playerUiState = playerUiState,
         player = player,
+        lyricUiState = lyricUiState,
         onDismiss = onDismiss,
         onSongMenuClick = onSongMenuClick,
         onSkipToSongClick = viewModel::skipToSong,
-        onFavoriteChange = { id, favorite ->
-            activity?.let { viewModel.setSongFavorite(id, favorite, it) }
+        onFavoriteChange = { song, favorite ->
+            activity?.let { viewModel.setSongFavorite(song, favorite, it) }
         },
         onRemoveFromQueue = viewModel::removeSong,
         onReorderSongs = viewModel::moveSong,
+        onOpenComments = viewModel::openComments,
+        onRetryLyrics = viewModel::retryLyricsIfEmpty,
+        onSeekTo = { positionMs -> player?.seekTo(positionMs) },
     )
 }
 
@@ -107,15 +129,20 @@ internal fun PlayerScreen(
 private fun PlayerScreen(
     playerUiState: PlayerUiState,
     player: Player?,
+    lyricUiState: LyricUiState,
     onDismiss: () -> Unit,
     onSongMenuClick: (String) -> Unit,
     onSkipToSongClick: (String) -> Unit = {},
-    onFavoriteChange: (String, Boolean) -> Unit = { _, _ -> },
+    onFavoriteChange: (Song, Boolean) -> Unit = { _, _ -> },
     onRemoveFromQueue: (String) -> Unit = {},
     onReorderSongs: (String, String) -> Unit = { _, _ -> },
+    onOpenComments: () -> Unit = {},
+    onRetryLyrics: () -> Unit = {},
+    onSeekTo: (Long) -> Unit = {},
 ) {
     SharedTransitionLayout {
         var queueOpened by rememberSaveable { mutableStateOf(false) }
+        var lyricsOpened by rememberSaveable { mutableStateOf(false) }
         when (playerUiState) {
             PlayerUiState.Error -> onDismiss()
             PlayerUiState.Loading -> Unit
@@ -140,9 +167,22 @@ private fun PlayerScreen(
 
                         Header(
                             currentSong = currentSong,
+                            player = player,
+                            lyricUiState = lyricUiState,
+                            canShowComments = playerUiState.canShowComments,
                             sharedTransitionScope = this@SharedTransitionLayout,
                             lazyListState = lazyListState,
                             queueOpened = queueOpened,
+                            lyricsOpened = lyricsOpened,
+                            onToggleLyrics = {
+                                val nextOpen = !lyricsOpened
+                                lyricsOpened = nextOpen
+                                if (nextOpen && lyricUiState is LyricUiState.Empty) {
+                                    onRetryLyrics()
+                                }
+                            },
+                            onOpenComments = onOpenComments,
+                            onSeekTo = onSeekTo,
                             onSkipToSongClick = onSkipToSongClick,
                             onFavoriteChange = onFavoriteChange,
                             onSongMenuClick = onSongMenuClick,
@@ -170,14 +210,22 @@ private fun PlayerScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Header(
     currentSong: Song,
+    player: Player?,
+    lyricUiState: LyricUiState,
+    canShowComments: Boolean,
     sharedTransitionScope: SharedTransitionScope,
     lazyListState: LazyListState,
     queueOpened: Boolean,
+    lyricsOpened: Boolean,
+    onToggleLyrics: () -> Unit,
+    onOpenComments: () -> Unit,
+    onSeekTo: (Long) -> Unit,
     onSkipToSongClick: (String) -> Unit,
-    onFavoriteChange: (String, Boolean) -> Unit,
+    onFavoriteChange: (Song, Boolean) -> Unit,
     onSongMenuClick: (String) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
     onReorderSongs: (String, String) -> Unit,
@@ -204,7 +252,7 @@ private fun Header(
                     modifier = Modifier.padding(top = 16.dp),
                     animatedVisibilityScope = this,
                     onQueueItemClick = onSkipToSongClick,
-                    onFavoriteChange = onFavoriteChange,
+                    onFavoriteChange = { _, fav -> onFavoriteChange(currentSong, fav) },
                     onSongLongClick = onSongMenuClick,
                     onRemoveFromQueue = onRemoveFromQueue,
                     onReorderSongs = onReorderSongs,
@@ -214,20 +262,59 @@ private fun Header(
                 Column(
                     modifier = Modifier.requiredHeight(height),
                 ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (canShowComments) {
+                            MuzIconButton(
+                                onClick = onOpenComments,
+                                icon = MuzIcons.Rounded.Comment,
+                                contentDescription = stringResource(localesR.string.core_locales_comments),
+                                containerSize = IconButtonDefaults.smallContainerSize(IconButtonDefaults.IconButtonWidthOption.Narrow),
+                                modifier = Modifier.testTag("player_comments_button"),
+                            )
+                        }
+                        MuzIconToggleButton(
+                            checked = lyricsOpened,
+                            onCheckedChange = { onToggleLyrics() },
+                            icon = MuzIcons.Rounded.Lyrics,
+                            contentDescription = stringResource(localesR.string.core_locales_lyrics),
+                            modifier = Modifier.testTag("player_lyrics_toggle_button"),
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
                         contentAlignment = Alignment.Center,
                     ) {
-                        SongArtwork(
-                            artworkUri = currentSong.artworkUri,
-                            playWhenReady = playWhenReady,
-                            animatedVisibilityScope = this@AnimatedContent,
-                            sharedTransitionScope = sharedTransitionScope,
-                        )
+                        AnimatedContent(
+                            targetState = lyricsOpened,
+                            transitionSpec = { fadeIn(fadeSpec) togetherWith fadeOut(fadeSpec) },
+                            label = "ArtworkOrLyrics",
+                        ) { showLyrics ->
+                            if (showLyrics) {
+                                LyricsPanel(
+                                    lyricUiState = lyricUiState,
+                                    player = player,
+                                    playWhenReady = playWhenReady,
+                                    onSeekTo = onSeekTo,
+                                )
+                            } else {
+                                SongArtwork(
+                                    artworkUri = currentSong.artworkUri,
+                                    playWhenReady = playWhenReady,
+                                    animatedVisibilityScope = this@AnimatedContent,
+                                    sharedTransitionScope = sharedTransitionScope,
+                                )
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
@@ -243,8 +330,8 @@ private fun Header(
                                 targetState = currentSong.title,
                                 transitionSpec = {
                                     fadeIn(fadeSpec) +
-                                            slideInHorizontally(motionScheme.fastSpatialSpec()) { it / 8 } togetherWith
-                                            fadeOut(snap())
+                                        slideInHorizontally(motionScheme.fastSpatialSpec()) { it / 8 } togetherWith
+                                        fadeOut(snap())
                                 },
                                 label = "TitleAnimation",
                                 modifier = Modifier.fillMaxWidth(),
@@ -267,8 +354,8 @@ private fun Header(
                                 transitionSpec = {
                                     val delay = 50
                                     fadeIn(tween(300, delay)) +
-                                            slideInHorizontally(tween(300, delay)) { it / 8 } togetherWith
-                                            fadeOut(snap(delay))
+                                        slideInHorizontally(tween(300, delay)) { it / 8 } togetherWith
+                                        fadeOut(snap(delay))
                                 },
                                 label = "ArtistAnimation",
                                 modifier = Modifier.fillMaxWidth(),
@@ -291,7 +378,7 @@ private fun Header(
 
                         FavoriteToggleButton(
                             song = currentSong,
-                            onFavoriteChange = onFavoriteChange,
+                            onFavoriteChange = { _, fav -> onFavoriteChange(currentSong, fav) },
                             modifier = Modifier
                                 .sharedBounds(
                                     boundsTransform = motionScheme.sharedElementTransitionSpec,
@@ -424,9 +511,16 @@ private fun SongArtwork(
                 )
                 .clip(shape),
             model = ImageRequest.Builder(LocalContext.current)
-                .data(artworkUri)
-                .placeholderMemoryCacheKey(artworkUri)
-                .memoryCacheKey(artworkUri)
+                .apply {
+                    val validArtwork = artworkUri.trim()
+                        .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                        ?.let { if (it.startsWith("//")) "https:$it" else it }
+                    data(validArtwork)
+                    if (validArtwork != null) {
+                        placeholderMemoryCacheKey(validArtwork)
+                        memoryCacheKey(validArtwork)
+                    }
+                }
                 .build(),
             contentDescription = null,
             contentScale = ContentScale.Crop,

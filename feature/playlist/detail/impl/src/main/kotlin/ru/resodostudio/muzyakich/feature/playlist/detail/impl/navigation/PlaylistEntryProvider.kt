@@ -11,8 +11,11 @@ import androidx.navigation3.runtime.metadata
 import androidx.navigation3.ui.NavDisplay
 import ru.resodostudio.muzyakich.core.navigation.Navigator
 import ru.resodostudio.muzyakich.feature.playlist.detail.api.PlaylistNavKey
+import ru.resodostudio.muzyakich.feature.playlist.detail.api.PluginPlaylistNavKey
 import ru.resodostudio.muzyakich.feature.playlist.detail.impl.PlaylistScreen
 import ru.resodostudio.muzyakich.feature.playlist.detail.impl.PlaylistViewModel
+import ru.resodostudio.muzyakich.feature.playlist.detail.impl.PluginPlaylistScreen
+import ru.resodostudio.muzyakich.feature.playlist.detail.impl.PluginPlaylistViewModel
 import ru.resodostudio.muzyakich.feature.playlist.editor.api.navigateToPlaylistEditor
 import ru.resodostudio.muzyakich.feature.song.detail.api.navigateToSong
 
@@ -39,6 +42,27 @@ fun EntryProviderScope<NavKey>.playlistEntry(
             onPlaylistEdit = navigator::navigateToPlaylistEditor,
             viewModel = hiltViewModel<PlaylistViewModel, PlaylistViewModel.Factory> {
                 it.create(key.playlistUuid)
+            },
+        )
+    }
+    entry<PluginPlaylistNavKey>(
+        metadata = metadata {
+            put(NavDisplay.TransitionKey) {
+                fadeIn(animSpec) togetherWith fadeOut(animSpec)
+            }
+            put(NavDisplay.PopTransitionKey) {
+                fadeIn(animSpec) togetherWith fadeOut(animSpec)
+            }
+            put(NavDisplay.PredictivePopTransitionKey) {
+                fadeIn(animSpec) togetherWith fadeOut(animSpec)
+            }
+        },
+    ) { key ->
+        PluginPlaylistScreen(
+            onBackClick = navigator::goBack,
+            onSongMenuClick = navigator::navigateToSong,
+            viewModel = hiltViewModel<PluginPlaylistViewModel, PluginPlaylistViewModel.Factory> {
+                it.create(key.platform, key.playlistId, key.isTopList)
             },
         )
     }

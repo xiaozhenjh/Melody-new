@@ -53,9 +53,9 @@ internal class SongViewModel @AssistedInject constructor(
         musicServiceConnection.playSongsNext(listOf(song))
     }
 
-    fun setSongFavorite(mediaId: String, isFavorite: Boolean, activity: Activity) {
+    fun setSongFavorite(song: Song, isFavorite: Boolean, activity: Activity) {
         viewModelScope.launch {
-            songsRepository.toggleFavorite(mediaId, isFavorite)
+            songsRepository.toggleFavorite(song, isFavorite)
             checkAndShowReviewUseCase(activity)
         }
     }
@@ -64,9 +64,9 @@ internal class SongViewModel @AssistedInject constructor(
         musicServiceConnection.removeSongs(listOf(mediaId))
     }
 
-    fun addToPlaylist(playlistUuid: Uuid, mediaId: String, position: Int) {
+    fun addToPlaylist(playlistUuid: Uuid, song: Song, position: Int) {
         viewModelScope.launch {
-            playlistsRepository.addSongToPlaylist(playlistUuid, mediaId, position)
+            playlistsRepository.addSongToPlaylist(playlistUuid, song, position)
         }
     }
 

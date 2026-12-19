@@ -66,4 +66,47 @@ internal object DatabaseMigrations {
             )
         }
     }
+
+    val Schema5to6 = object : Migration(5, 6) {
+        override suspend fun migrate(connection: SQLiteConnection) {
+            connection.execSQL("ALTER TABLE `songs` ADD COLUMN `platform` TEXT NOT NULL DEFAULT '本地'")
+            connection.execSQL("ALTER TABLE `songs` ADD COLUMN `external_id` TEXT NOT NULL DEFAULT ''")
+            connection.execSQL("ALTER TABLE `songs` ADD COLUMN `title` TEXT NOT NULL DEFAULT ''")
+            connection.execSQL("ALTER TABLE `songs` ADD COLUMN `artist` TEXT NOT NULL DEFAULT ''")
+            connection.execSQL("ALTER TABLE `songs` ADD COLUMN `album` TEXT NOT NULL DEFAULT ''")
+            connection.execSQL("ALTER TABLE `songs` ADD COLUMN `artwork_uri` TEXT NOT NULL DEFAULT ''")
+            connection.execSQL("ALTER TABLE `songs` ADD COLUMN `media_uri` TEXT NOT NULL DEFAULT ''")
+            connection.execSQL("ALTER TABLE `songs` ADD COLUMN `duration` INTEGER NOT NULL DEFAULT 0")
+            connection.execSQL("ALTER TABLE `songs` ADD COLUMN `raw_json` TEXT")
+
+            connection.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `plugins` (
+                    `platform` TEXT NOT NULL,
+                    `author` TEXT NOT NULL,
+                    `version` TEXT NOT NULL,
+                    `src_url` TEXT,
+                    `file_name` TEXT NOT NULL,
+                    `hash` TEXT NOT NULL,
+                    `is_enabled` INTEGER NOT NULL,
+                    `user_variables_json` TEXT NOT NULL,
+                    `installed_at` INTEGER NOT NULL,
+                    PRIMARY KEY(`platform`)
+                )
+                """.trimIndent()
+            )
+            connection.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `subscriptions` (
+                    `id` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `url` TEXT NOT NULL,
+                    `cached_plugins_json` TEXT NOT NULL,
+                    `last_updated` INTEGER,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+        }
+    }
 }

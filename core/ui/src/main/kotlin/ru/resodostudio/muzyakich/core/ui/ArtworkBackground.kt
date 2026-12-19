@@ -58,13 +58,23 @@ fun ArtworkBackground(
     val surfaceContainerColor = MaterialTheme.colorScheme.surfaceContainer
 
     val isBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val artworkKey = artworkUri.toString()
+    val normalizedArtworkUri: Any? = when (artworkUri) {
+        is String -> artworkUri.trim()
+            .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?.let { if (it.startsWith("//")) "https:$it" else it }
+        else -> artworkUri
+    }
+    val artworkKey = normalizedArtworkUri?.toString().orEmpty()
 
-    val mainImageRequest = remember(context, artworkUri) {
+    val mainImageRequest = remember(context, normalizedArtworkUri) {
         ImageRequest.Builder(context)
-            .data(artworkUri)
-            .placeholderMemoryCacheKey(artworkKey)
-            .memoryCacheKey(artworkKey)
+            .data(normalizedArtworkUri)
+            .apply {
+                if (artworkKey.isNotEmpty()) {
+                    placeholderMemoryCacheKey(artworkKey)
+                    memoryCacheKey(artworkKey)
+                }
+            }
             .build()
     }
 
@@ -179,11 +189,15 @@ fun ArtworkBackground(
                 error = { ArtworkPlaceholder(icon = placeholderIcon) },
             )
             if (isBlurSupported) {
-                val mirroredImageRequest = remember(context, artworkUri) {
+                val mirroredImageRequest = remember(context, normalizedArtworkUri) {
                     ImageRequest.Builder(context)
-                        .data(artworkUri)
-                        .placeholderMemoryCacheKey(artworkKey)
-                        .memoryCacheKey("${artworkKey}_128")
+                        .data(normalizedArtworkUri)
+                        .apply {
+                            if (artworkKey.isNotEmpty()) {
+                                placeholderMemoryCacheKey(artworkKey)
+                                memoryCacheKey("${artworkKey}_128")
+                            }
+                        }
                         .size(128)
                         .build()
                 }

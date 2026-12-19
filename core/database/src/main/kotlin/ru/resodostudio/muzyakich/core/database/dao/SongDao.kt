@@ -16,6 +16,12 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE media_id = :mediaId")
     fun getSong(mediaId: String): Flow<SongEntity?>
 
+    @Query("SELECT * FROM songs WHERE is_favorite = 1 ORDER BY title ASC")
+    fun getFavoriteSongs(): Flow<List<SongEntity>>
+
+    @Query("SELECT * FROM songs WHERE last_played IS NOT NULL ORDER BY last_played DESC")
+    fun getHistorySongs(): Flow<List<SongEntity>>
+
     @Query("SELECT SUM(play_count) FROM songs")
     fun getTotalPlayCount(): Flow<Int?>
 
@@ -24,6 +30,12 @@ interface SongDao {
 
     @Query("UPDATE songs SET play_count = play_count + 1, last_played = :lastPlayed WHERE media_id = :mediaId")
     suspend fun incrementPlayCount(mediaId: String, lastPlayed: Instant?): Int
+
+    @Query("UPDATE songs SET last_played = NULL WHERE media_id = :mediaId")
+    suspend fun removeFromHistory(mediaId: String)
+
+    @Query("UPDATE songs SET last_played = NULL")
+    suspend fun clearHistory()
 
     @Query("DELETE FROM songs WHERE media_id = :mediaId")
     suspend fun deleteSong(mediaId: String)

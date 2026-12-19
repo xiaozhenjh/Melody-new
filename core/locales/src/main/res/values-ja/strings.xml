@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="core_locales_app_name">ムジャキチ</string>
+    <string name="core_locales_app_name">Melody</string>
 
     <string name="core_locales_about">概要</string>
     <string name="core_locales_add_songs">曲を追加</string>

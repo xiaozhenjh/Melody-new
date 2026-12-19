@@ -4,4 +4,6 @@ data class UserData(
     val darkThemeConfig: DarkThemeConfig,
     val useDynamicColor: Boolean,
     val filterConfig: FilterConfig,
+    val preferredQuality: PluginQuality = PluginQuality.STANDARD,
+    val allowPluginDowngrade: Boolean = false,
 )

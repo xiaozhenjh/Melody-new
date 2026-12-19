@@ -9,7 +9,9 @@ android {
 
 dependencies {
     implementation(projects.core.data)
+    implementation(projects.core.locales)
     implementation(projects.core.mediaService)
+    implementation(projects.core.model)
 
     implementation(projects.feature.album.detail.api)
     implementation(projects.feature.song.detail.api)

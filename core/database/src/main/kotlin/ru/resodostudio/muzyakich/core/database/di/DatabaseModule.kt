@@ -25,7 +25,9 @@ internal object DatabaseModule {
             klass = MuzDatabase::class.java,
             name = "muz-database",
         )
-            .addMigrations(DatabaseMigrations.Schema4to5)
+            .addMigrations(DatabaseMigrations.Schema4to5, DatabaseMigrations.Schema5to6)
+            .fallbackToDestructiveMigration(dropAllTables = true)
+            .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
             .build()
     }
 }

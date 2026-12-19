@@ -11,11 +11,13 @@ dependencies {
     api(projects.core.common)
     api(projects.core.database)
     api(projects.core.datastore)
+    api(projects.core.plugin)
     implementation(projects.core.mediastore)
 
     implementation(libs.androidx.appcompat)
     implementation(libs.jaudiotagger)
     implementation(libs.kotlinx.coroutines.playServices)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.play.app.update)
     implementation(libs.play.app.update.ktx)
     implementation(libs.play.review)

@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,11 +52,13 @@ import ru.resodostudio.muzyakich.core.designsystem.component.MuzSegmentedListIte
 import ru.resodostudio.muzyakich.core.designsystem.component.MuzSwitch
 import ru.resodostudio.muzyakich.core.designsystem.component.MuzToggableListItem
 import ru.resodostudio.muzyakich.core.designsystem.icon.MuzIcons
+import ru.resodostudio.muzyakich.core.designsystem.icon.filled.China
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.DarkMode
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.Feedback
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.FormatPaint
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.Gavel
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.Github
+import ru.resodostudio.muzyakich.core.designsystem.icon.filled.HighQuality
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.Info
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.Japan
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.LightMode
@@ -66,11 +69,13 @@ import ru.resodostudio.muzyakich.core.designsystem.icon.filled.SouthKorea
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.UnitedStates
 import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.Android
 import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.ArrowBack
+import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.Extension
 import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.FormatPaint
 import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.GraphicEq
 import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.Language
 import ru.resodostudio.muzyakich.core.designsystem.theme.supportsDynamicTheming
 import ru.resodostudio.muzyakich.core.model.DarkThemeConfig
+import ru.resodostudio.muzyakich.core.model.PluginQuality
 import ru.resodostudio.muzyakich.core.ui.LoadingState
 import ru.resodostudio.muzyakich.core.ui.LocalSnackbarHostState
 import ru.resodostudio.muzyakich.core.locales.R as localesR
@@ -78,6 +83,7 @@ import ru.resodostudio.muzyakich.core.locales.R as localesR
 @Composable
 internal fun SettingsScreen(
     onBackClick: () -> Unit,
+    onPluginsClick: () -> Unit,
     onLicensesClick: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
@@ -86,9 +92,11 @@ internal fun SettingsScreen(
     SettingsScreen(
         settingsUiState = settingsUiState,
         onBackClick = onBackClick,
+        onPluginsClick = onPluginsClick,
         onLicensesClick = onLicensesClick,
         onDarkThemeConfigUpdate = viewModel::updateDarkThemeConfig,
         onDynamicColorPreferenceUpdate = viewModel::updateDynamicColorPreference,
+        onPreferredQualityUpdate = viewModel::updatePreferredQuality,
         onLanguageUpdate = viewModel::setAppLanguage,
     )
 }
@@ -98,9 +106,11 @@ internal fun SettingsScreen(
 private fun SettingsScreen(
     settingsUiState: SettingsUiState,
     onBackClick: () -> Unit,
+    onPluginsClick: () -> Unit,
     onLicensesClick: () -> Unit,
     onDarkThemeConfigUpdate: (DarkThemeConfig) -> Unit,
     onDynamicColorPreferenceUpdate: (Boolean) -> Unit,
+    onPreferredQualityUpdate: (PluginQuality) -> Unit,
     onLanguageUpdate: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -130,11 +140,14 @@ private fun SettingsScreen(
                 is SettingsUiState.Success -> {
                     General(
                         languageTag = settingsUiState.languageTag,
+                        onPluginsClick = onPluginsClick,
                         onLanguageUpdate = onLanguageUpdate,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                     Audio(
                         audioSessionId = settingsUiState.audioSessionId,
+                        preferredQuality = settingsUiState.preferredQuality,
+                        onPreferredQualityUpdate = onPreferredQualityUpdate,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                     Appearance(
@@ -162,6 +175,7 @@ private fun SettingsScreen(
 @Composable
 private fun General(
     languageTag: String,
+    onPluginsClick: () -> Unit,
     onLanguageUpdate: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -202,8 +216,26 @@ private fun General(
                     displayName = "Русский",
                     icon = MuzIcons.Filled.Russia,
                 ),
+                Language(
+                    code = "zh",
+                    displayName = "中文",
+                    icon = MuzIcons.Filled.China,
+                ),
             )
         }
+
+        MuzSegmentedListItem(
+            content = { Text(stringResource(localesR.string.core_locales_plugins)) },
+            leadingContent = {
+                Icon(
+                    imageVector = MuzIcons.Rounded.Extension,
+                    contentDescription = null,
+                )
+            },
+            shapes = ListItemDefaults.segmentedShapes(0, 2),
+            onClick = onPluginsClick,
+            modifier = Modifier.testTag("settings_plugins_item"),
+        )
 
         MuzSegmentedListItem(
             content = { Text(stringResource(localesR.string.core_locales_language)) },
@@ -213,7 +245,7 @@ private fun General(
                     contentDescription = null,
                 )
             },
-            shapes = ListItemDefaults.shapes(shape = RoundedCornerShape(16.dp)),
+            shapes = ListItemDefaults.segmentedShapes(1, 2),
             onClick = { shouldShowLanguageDialog = true },
             supportingContent = {
                 Text(
@@ -321,6 +353,8 @@ private fun Appearance(
 @Composable
 private fun Audio(
     audioSessionId: Int?,
+    preferredQuality: PluginQuality,
+    onPreferredQualityUpdate: (PluginQuality) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -331,6 +365,41 @@ private fun Audio(
             titleRes = localesR.string.core_locales_audio,
             modifier = Modifier.padding(start = 16.dp, bottom = 10.dp, top = 16.dp),
         )
+        var shouldShowQualityDialog by rememberSaveable { mutableStateOf(false) }
+        val qualityLabel = when (preferredQuality) {
+            PluginQuality.LOW -> stringResource(localesR.string.core_locales_quality_low)
+            PluginQuality.STANDARD -> stringResource(localesR.string.core_locales_quality_standard)
+            PluginQuality.HIGH -> stringResource(localesR.string.core_locales_quality_high)
+            PluginQuality.SUPER -> stringResource(localesR.string.core_locales_quality_super)
+        }
+
+        MuzSegmentedListItem(
+            content = { Text(stringResource(localesR.string.core_locales_preferred_quality)) },
+            leadingContent = {
+                Icon(
+                    imageVector = MuzIcons.Filled.HighQuality,
+                    contentDescription = null,
+                )
+            },
+            supportingContent = {
+                Text(
+                    text = qualityLabel,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            shapes = ListItemDefaults.segmentedShapes(0, 2),
+            onClick = { shouldShowQualityDialog = true },
+            modifier = Modifier.testTag("settings_quality_item"),
+        )
+        if (shouldShowQualityDialog) {
+            QualityDialog(
+                currentQuality = preferredQuality,
+                onQualityUpdate = onPreferredQualityUpdate,
+                onDismiss = { shouldShowQualityDialog = false },
+            )
+        }
+
         val context = LocalContext.current
         val snackbarHostState = LocalSnackbarHostState.current
         val coroutineScope = rememberCoroutineScope()
@@ -347,7 +416,7 @@ private fun Audio(
                     contentDescription = null,
                 )
             },
-            shapes = ListItemDefaults.shapes(shape = RoundedCornerShape(16.dp)),
+            shapes = ListItemDefaults.segmentedShapes(1, 2),
             onClick = {
                 runCatching {
                     val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)

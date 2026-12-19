@@ -1,5 +1,3 @@
-import ru.resodostudio.muzyakich.configureFlavors
-
 plugins {
     alias(libs.plugins.baselineprofile)
     alias(libs.plugins.muzyakich.android.test)
@@ -13,21 +11,14 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "APP_BUILD_TYPE_SUFFIX", "\"\"")
+        buildConfigField("String", "APP_FLAVOR_SUFFIX", "\"\"")
     }
 
     buildFeatures {
         buildConfig = true
     }
 
-    configureFlavors(this) { flavor ->
-        buildConfigField(
-            "String",
-            "APP_FLAVOR_SUFFIX",
-            "\"${flavor.applicationIdSuffix ?: ""}\""
-        )
-    }
-
-    targetProjectPath = ":mobile"
+    targetProjectPath = ":app"
     experimentalProperties["android.experimental.self-instrumenting"] = true
 }
 

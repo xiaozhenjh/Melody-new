@@ -5,10 +5,12 @@ import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import ru.resodostudio.muzyakich.core.data.repository.PlaylistsRepository
+import ru.resodostudio.muzyakich.core.data.repository.PluginRepository
 import ru.resodostudio.muzyakich.core.data.repository.SongMetadataRepository
 import ru.resodostudio.muzyakich.core.data.repository.SongsRepository
 import ru.resodostudio.muzyakich.core.data.repository.UserDataRepository
 import ru.resodostudio.muzyakich.core.data.repository.impl.PlaylistsRepositoryImpl
+import ru.resodostudio.muzyakich.core.data.repository.impl.PluginRepositoryImpl
 import ru.resodostudio.muzyakich.core.data.repository.impl.SongMetadataRepositoryImpl
 import ru.resodostudio.muzyakich.core.data.repository.impl.SongsRepositoryImpl
 import ru.resodostudio.muzyakich.core.data.repository.impl.UserDataRepositoryImpl
@@ -34,6 +36,9 @@ internal interface DataModule {
 
     @Binds
     fun bindsPlaylistsRepository(impl: PlaylistsRepositoryImpl): PlaylistsRepository
+
+    @Binds
+    fun bindsPluginRepository(impl: PluginRepositoryImpl): PluginRepository
 
     @Binds
     fun bindsInAppUpdateManager(impl: InAppUpdateManagerImpl): InAppUpdateManager

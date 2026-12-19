@@ -5,7 +5,7 @@ plugins {
 group = "ru.resodostudio.muzyakich.buildlogic"
 
 kotlin {
-    jvmToolchain(25)
+    jvmToolchain(21)
 }
 
 dependencies {

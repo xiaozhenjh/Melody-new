@@ -60,6 +60,7 @@ import ru.resodostudio.muzyakich.core.designsystem.icon.filled.PlayCircle
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.PlaylistPlay
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.Schedule
 import ru.resodostudio.muzyakich.core.designsystem.icon.filled.Star
+import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.Extension
 import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.Genres
 import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.MusicNote
 import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.PlaylistAdd
@@ -90,8 +91,8 @@ internal fun SongBottomSheet(
         onSongRemove = viewModel::removeSong,
         modifier = modifier,
         onPlayNextClick = viewModel::playSongNext,
-        onFavoriteChange = { id, favorite ->
-            activity?.let { viewModel.setSongFavorite(id, favorite, it) }
+        onFavoriteChange = { song, favorite ->
+            activity?.let { viewModel.setSongFavorite(song, favorite, it) }
         },
         onAddSongToPlaylist = viewModel::addToPlaylist,
     )
@@ -105,9 +106,9 @@ private fun SongBottomSheet(
     onEditTagsClick: (String) -> Unit,
     modifier: Modifier = Modifier,
     onPlayNextClick: (Song) -> Unit = {},
-    onFavoriteChange: (String, Boolean) -> Unit = { _, _ -> },
+    onFavoriteChange: (Song, Boolean) -> Unit = { _, _ -> },
     onSongRemove: (String) -> Unit,
-    onAddSongToPlaylist: (Uuid, String, Int) -> Unit = { _, _, _ -> },
+    onAddSongToPlaylist: (Uuid, Song, Int) -> Unit = { _, _, _ -> },
 ) {
     when (songUiState) {
         SongUiState.Error -> onDismiss()
@@ -177,7 +178,7 @@ private fun SongBottomSheet(
                     }
                     MuzIconToggleButton(
                         checked = song.isFavorite,
-                        onCheckedChange = { onFavoriteChange(song.mediaId, it) },
+                        onCheckedChange = { onFavoriteChange(song, it) },
                         icon = icon,
                         contentDescription = contentDescription,
                     )
@@ -214,7 +215,7 @@ private fun ActionPanel(
     onEditTagsClick: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSongRemove: (String) -> Unit = {},
-    onAddSongToPlaylist: (Uuid, String, Int) -> Unit = { _, _, _ -> },
+    onAddSongToPlaylist: (Uuid, Song, Int) -> Unit = { _, _, _ -> },
 ) {
     Column(
         modifier = modifier,
@@ -230,6 +231,7 @@ private fun ActionPanel(
             }
         }
         var shouldShowPlaylistPicker by rememberSaveable { mutableStateOf(false) }
+        val itemCount = if (song.isPluginSong) 2 else 4
         MuzSegmentedListItem(
             enabled = availablePlaylists.isNotEmpty(),
             content = {
@@ -249,13 +251,13 @@ private fun ActionPanel(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             ),
             onClick = { shouldShowPlaylistPicker = true },
-            shapes = ListItemDefaults.segmentedShapes(0, 4),
+            shapes = ListItemDefaults.segmentedShapes(0, itemCount),
         )
         if (shouldShowPlaylistPicker) {
             PlaylistPicker(
                 songMediaId = song.mediaId,
                 availablePlaylists = availablePlaylists,
-                onConfirm = onAddSongToPlaylist,
+                onConfirm = { uuid, _, pos -> onAddSongToPlaylist(uuid, song, pos) },
                 onDismiss = { shouldShowPlaylistPicker = false },
             )
         }
@@ -277,66 +279,68 @@ private fun ActionPanel(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             ),
             onClick = { onPlayNextClick(song) },
-            shapes = ListItemDefaults.segmentedShapes(1, 4),
+            shapes = ListItemDefaults.segmentedShapes(1, itemCount),
         )
-        MuzSegmentedListItem(
-            content = {
-                Text(
-                    text = stringResource(localesR.string.core_locales_edit_metadata),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            leadingContent = {
-                Icon(
-                    imageVector = MuzIcons.Filled.Edit,
-                    contentDescription = null,
-                )
-            },
-            colors = ListItemDefaults.segmentedColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ),
-            onClick = { onEditTagsClick(song.mediaId) },
-            shapes = ListItemDefaults.segmentedShapes(2, 4),
-        )
-        MuzSegmentedListItem(
-            content = {
-                Text(
-                    text = stringResource(localesR.string.core_locales_move_to_trash),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            leadingContent = {
-                Icon(
-                    imageVector = MuzIcons.Filled.AutoDelete,
-                    contentDescription = null,
-                )
-            },
-            supportingContent = {
-                Text(
-                    text = stringResource(localesR.string.core_locales_move_to_trash_description),
-                    maxLines = 1,
-                    overflow = TextOverflow.StartEllipsis,
-                )
-            },
-            colors = ListItemDefaults.segmentedColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ),
-            onClick = {
-                runCatching {
-                    val pendingIntent = MediaStore.createTrashRequest(
-                        context.contentResolver,
-                        listOf(song.mediaUri.toUri()),
-                        true,
+        if (!song.isPluginSong) {
+            MuzSegmentedListItem(
+                content = {
+                    Text(
+                        text = stringResource(localesR.string.core_locales_edit_metadata),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    launcher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
-                }.onFailure { exception ->
-                    exception.printStackTrace()
-                }
-            },
-            shapes = ListItemDefaults.segmentedShapes(3, 4),
-        )
+                },
+                leadingContent = {
+                    Icon(
+                        imageVector = MuzIcons.Filled.Edit,
+                        contentDescription = null,
+                    )
+                },
+                colors = ListItemDefaults.segmentedColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ),
+                onClick = { onEditTagsClick(song.mediaId) },
+                shapes = ListItemDefaults.segmentedShapes(2, itemCount),
+            )
+            MuzSegmentedListItem(
+                content = {
+                    Text(
+                        text = stringResource(localesR.string.core_locales_move_to_trash),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                leadingContent = {
+                    Icon(
+                        imageVector = MuzIcons.Filled.AutoDelete,
+                        contentDescription = null,
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        text = stringResource(localesR.string.core_locales_move_to_trash_description),
+                        maxLines = 1,
+                        overflow = TextOverflow.StartEllipsis,
+                    )
+                },
+                colors = ListItemDefaults.segmentedColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ),
+                onClick = {
+                    runCatching {
+                        val pendingIntent = MediaStore.createTrashRequest(
+                            context.contentResolver,
+                            listOf(song.mediaUri.toUri()),
+                            true,
+                        )
+                        launcher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+                    }.onFailure { exception ->
+                        exception.printStackTrace()
+                    }
+                },
+                shapes = ListItemDefaults.segmentedShapes(3, itemCount),
+            )
+        }
     }
 }
 
@@ -350,10 +354,18 @@ private fun TagPanel(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        MuzTag(
-            text = (song.duration / 1000).asFormattedString(),
-            icon = MuzIcons.Filled.Schedule,
-        )
+        if (song.isPluginSong) {
+            MuzTag(
+                text = song.platform,
+                icon = MuzIcons.Rounded.Extension,
+            )
+        }
+        if (song.duration > 0L) {
+            MuzTag(
+                text = (song.duration / 1000).asFormattedString(),
+                icon = MuzIcons.Filled.Schedule,
+            )
+        }
         song.year?.let { year ->
             MuzTag(
                 text = year.toString(),
@@ -376,17 +388,21 @@ private fun TagPanel(
                 icon = MuzIcons.Filled.PlayCircle,
             )
         }
-        MuzTag(
-            text = stringResource(localesR.string.core_locales_bitrate_format, song.bitrate),
-            icon = if (song.bitrate >= 256) MuzIcons.Filled.HighQuality else MuzIcons.Filled.BarChart,
-        )
+        if (song.bitrate > 0) {
+            MuzTag(
+                text = stringResource(localesR.string.core_locales_bitrate_format, song.bitrate),
+                icon = if (song.bitrate >= 256) MuzIcons.Filled.HighQuality else MuzIcons.Filled.BarChart,
+            )
+        }
         AudioQualityTag(
             song = song,
         )
-        MuzTag(
-            text = Formatter.formatFileSize(LocalContext.current, song.size.toLong()),
-            icon = MuzIcons.Filled.HardDrive,
-        )
+        if (song.size > 0) {
+            MuzTag(
+                text = Formatter.formatFileSize(LocalContext.current, song.size.toLong()),
+                icon = MuzIcons.Filled.HardDrive,
+            )
+        }
     }
 }
 

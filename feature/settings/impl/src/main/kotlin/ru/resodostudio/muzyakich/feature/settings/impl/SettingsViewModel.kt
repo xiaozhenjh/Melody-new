@@ -15,6 +15,7 @@ import ru.resodostudio.muzyakich.core.data.repository.UserDataRepository
 import ru.resodostudio.muzyakich.core.data.repository.util.AppLocaleManager
 import ru.resodostudio.muzyakich.core.media.service.MusicServiceConnection
 import ru.resodostudio.muzyakich.core.model.DarkThemeConfig
+import ru.resodostudio.muzyakich.core.model.PluginQuality
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 
@@ -37,6 +38,7 @@ internal class SettingsViewModel @Inject constructor(
             useDynamicColor = userData.useDynamicColor,
             audioSessionId = audioSessionId,
             languageTag = languageTag,
+            preferredQuality = userData.preferredQuality,
         )
     }
         .stateIn(
@@ -57,6 +59,12 @@ internal class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun updatePreferredQuality(quality: PluginQuality) {
+        viewModelScope.launch {
+            userDataRepository.setPreferredQuality(quality)
+        }
+    }
+
     fun setAppLanguage(languageTag: String) {
         appLocaleManager.setAppLanguage(languageTag)
         _languageState.value = languageTag
@@ -72,5 +80,6 @@ sealed interface SettingsUiState {
         val useDynamicColor: Boolean,
         val audioSessionId: Int?,
         val languageTag: String,
+        val preferredQuality: PluginQuality,
     ) : SettingsUiState
 }

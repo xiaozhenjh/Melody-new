@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import ru.resodostudio.muzyakich.core.data.repository.UserDataRepository
 import ru.resodostudio.muzyakich.core.datastore.MuzPreferencesDataSource
 import ru.resodostudio.muzyakich.core.model.DarkThemeConfig
+import ru.resodostudio.muzyakich.core.model.PluginQuality
 import ru.resodostudio.muzyakich.core.model.SortBy
 import ru.resodostudio.muzyakich.core.model.SortOrder
 import ru.resodostudio.muzyakich.core.model.UserData
@@ -33,5 +34,13 @@ internal class UserDataRepositoryImpl @Inject constructor(
 
     override suspend fun setFilterFavoritesPreference(shouldFilterFavorites: Boolean) {
         return muzPreferencesDataSource.setFilterFavoritesPreference(shouldFilterFavorites)
+    }
+
+    override suspend fun setPreferredQuality(quality: PluginQuality) {
+        return muzPreferencesDataSource.setPreferredQuality(quality)
+    }
+
+    override suspend fun setAllowPluginDowngrade(allow: Boolean) {
+        return muzPreferencesDataSource.setAllowPluginDowngrade(allow)
     }
 }

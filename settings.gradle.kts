@@ -34,7 +34,7 @@ rootProject.name = "muzyakich"
 
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
-include(":mobile")
+include(":app")
 
 include(":baselineprofile")
 
@@ -51,6 +51,7 @@ include(":core:media-service")
 include(":core:mediastore")
 include(":core:model")
 include(":core:navigation")
+include(":core:plugin")
 include(":core:ui")
 
 include(":feature:album:detail:api")

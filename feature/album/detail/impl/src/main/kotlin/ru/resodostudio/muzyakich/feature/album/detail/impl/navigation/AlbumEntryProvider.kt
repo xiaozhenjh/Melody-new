@@ -11,8 +11,11 @@ import androidx.navigation3.runtime.metadata
 import androidx.navigation3.ui.NavDisplay
 import ru.resodostudio.muzyakich.core.navigation.Navigator
 import ru.resodostudio.muzyakich.feature.album.detail.api.AlbumNavKey
+import ru.resodostudio.muzyakich.feature.album.detail.api.PluginAlbumNavKey
 import ru.resodostudio.muzyakich.feature.album.detail.impl.AlbumScreen
 import ru.resodostudio.muzyakich.feature.album.detail.impl.AlbumViewModel
+import ru.resodostudio.muzyakich.feature.album.detail.impl.PluginAlbumScreen
+import ru.resodostudio.muzyakich.feature.album.detail.impl.PluginAlbumViewModel
 import ru.resodostudio.muzyakich.feature.song.detail.api.navigateToSong
 
 fun EntryProviderScope<NavKey>.albumEntry(
@@ -37,6 +40,27 @@ fun EntryProviderScope<NavKey>.albumEntry(
             onSongMenuClick = navigator::navigateToSong,
             viewModel = hiltViewModel<AlbumViewModel, AlbumViewModel.Factory> {
                 it.create(albumKey.albumId)
+            },
+        )
+    }
+    entry<PluginAlbumNavKey>(
+        metadata = metadata {
+            put(NavDisplay.TransitionKey) {
+                fadeIn(animSpec) togetherWith fadeOut(animSpec)
+            }
+            put(NavDisplay.PopTransitionKey) {
+                fadeIn(animSpec) togetherWith fadeOut(animSpec)
+            }
+            put(NavDisplay.PredictivePopTransitionKey) {
+                fadeIn(animSpec) togetherWith fadeOut(animSpec)
+            }
+        },
+    ) { key ->
+        PluginAlbumScreen(
+            onBackClick = navigator::goBack,
+            onSongMenuClick = navigator::navigateToSong,
+            viewModel = hiltViewModel<PluginAlbumViewModel, PluginAlbumViewModel.Factory> {
+                it.create(key.platform, key.albumId)
             },
         )
     }

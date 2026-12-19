@@ -1,0 +1,8 @@
+{
+  "name": "Melody",
+  "description": "Native music application for Android",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

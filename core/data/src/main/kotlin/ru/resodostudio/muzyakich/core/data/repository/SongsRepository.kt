@@ -14,9 +14,23 @@ interface SongsRepository {
         sortOrder: SortOrder,
     ): Flow<List<Song>>
 
+    fun getFavoriteSongs(): Flow<List<Song>>
+
+    fun getHistorySongs(): Flow<List<Song>>
+
     fun getTotalPlayCount(): Flow<Int>
+
+    suspend fun ensureSongSaved(song: Song)
 
     suspend fun toggleFavorite(mediaId: String, isFavorite: Boolean)
 
+    suspend fun toggleFavorite(song: Song, isFavorite: Boolean)
+
     suspend fun incrementPlayCount(mediaId: String)
+
+    suspend fun recordPlayback(song: Song)
+
+    suspend fun removeFromHistory(mediaId: String)
+
+    suspend fun clearHistory()
 }

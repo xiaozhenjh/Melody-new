@@ -49,14 +49,13 @@ import ru.resodostudio.muzyakich.core.designsystem.icon.filled.Settings
 import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.ApkInstall
 import ru.resodostudio.muzyakich.core.designsystem.icon.rounded.Download
 import ru.resodostudio.muzyakich.core.navigation.Navigator
-import ru.resodostudio.muzyakich.feature.album.list.api.AlbumsNavKey
-import ru.resodostudio.muzyakich.feature.album.list.impl.navigation.AlbumsEntry
-import ru.resodostudio.muzyakich.feature.artist.list.api.ArtistsNavKey
-import ru.resodostudio.muzyakich.feature.artist.list.impl.navigation.ArtistsEntry
-import ru.resodostudio.muzyakich.feature.playlist.list.api.PlaylistsNavKey
-import ru.resodostudio.muzyakich.feature.playlist.list.impl.navigation.PlaylistsEntry
-import ru.resodostudio.muzyakich.feature.song.list.api.SongsNavKey
-import ru.resodostudio.muzyakich.feature.song.list.impl.navigation.SongsEntry
+import ru.resodostudio.muzyakich.feature.library.impl.model.LibraryTab
+import ru.resodostudio.muzyakich.feature.library.impl.navigation.FavoritesTabNavKey
+import ru.resodostudio.muzyakich.feature.library.impl.navigation.HistoryTabNavKey
+import ru.resodostudio.muzyakich.feature.library.impl.navigation.SearchTabNavKey
+import ru.resodostudio.muzyakich.feature.library.impl.tabs.FavoritesTabScreen
+import ru.resodostudio.muzyakich.feature.library.impl.tabs.HistoryTabScreen
+import ru.resodostudio.muzyakich.feature.library.impl.tabs.SearchTabScreen
 import kotlin.uuid.Uuid
 import ru.resodostudio.muzyakich.core.locales.R as localesR
 
@@ -64,8 +63,9 @@ import ru.resodostudio.muzyakich.core.locales.R as localesR
 internal fun LibraryScreen(
     libraryNavigator: Navigator,
     onPlaylistClick: (Uuid) -> Unit,
-    onAlbumClick: (Long) -> Unit,
-    onArtistClick: (Long) -> Unit,
+    onPluginAlbumClick: (String, String) -> Unit,
+    onPluginArtistClick: (String, String) -> Unit,
+    onPluginPlaylistClick: (String, String, Boolean) -> Unit,
     onSongMenuClick: (String) -> Unit,
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -77,8 +77,9 @@ internal fun LibraryScreen(
         libraryUiState = libraryUiState,
         libraryNavigator = libraryNavigator,
         onPlaylistClick = onPlaylistClick,
-        onAlbumClick = onAlbumClick,
-        onArtistClick = onArtistClick,
+        onPluginAlbumClick = onPluginAlbumClick,
+        onPluginArtistClick = onPluginArtistClick,
+        onPluginPlaylistClick = onPluginPlaylistClick,
         onSongMenuClick = onSongMenuClick,
         onSettingsClick = onSettingsClick,
         modifier = modifier,
@@ -90,8 +91,9 @@ private fun LibraryScreen(
     libraryUiState: LibraryUiState,
     libraryNavigator: Navigator,
     onPlaylistClick: (Uuid) -> Unit,
-    onAlbumClick: (Long) -> Unit,
-    onArtistClick: (Long) -> Unit,
+    onPluginAlbumClick: (String, String) -> Unit,
+    onPluginArtistClick: (String, String) -> Unit,
+    onPluginPlaylistClick: (String, String, Boolean) -> Unit,
     onSongMenuClick: (String) -> Unit,
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -100,13 +102,15 @@ private fun LibraryScreen(
         LibraryUiState.Error, LibraryUiState.Loading -> Unit
         is LibraryUiState.Success -> {
             val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+            val activeKey = libraryNavigator.state.backStack.lastOrNull() ?: FavoritesTabNavKey
+            val activeTab = LibraryTab.entries.find { it.navKey == activeKey } ?: LibraryTab.FAVORITES
 
             Scaffold(
                 modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
                 topBar = {
                     LibraryTopAppBar(
                         inAppUpdateState = libraryUiState.appUpdateResult,
-                        titleRes = localesR.string.core_locales_app_name,
+                        titleRes = activeTab.titleRes,
                         onSettingsClick = onSettingsClick,
                         scrollBehavior = scrollBehavior,
                         colors = TopAppBarDefaults.topAppBarColors().copy(
@@ -118,19 +122,34 @@ private fun LibraryScreen(
             ) { innerPadding ->
                 val motionScheme = MaterialTheme.motionScheme
                 AnimatedContent(
-                    targetState = libraryNavigator.state.backStack.last(),
+                    targetState = activeKey,
                     transitionSpec = {
                         scaleIn(motionScheme.defaultSpatialSpec(), 0.92f) +
-                                fadeIn(motionScheme.defaultEffectsSpec()) togetherWith
-                                fadeOut(snap())
+                            fadeIn(motionScheme.defaultEffectsSpec()) togetherWith
+                            fadeOut(snap())
                     },
                     label = "LibraryContent",
                 ) { state ->
                     when (state) {
-                        PlaylistsNavKey -> PlaylistsEntry(onPlaylistClick, innerPadding)
-                        SongsNavKey -> SongsEntry(onSongMenuClick, innerPadding)
-                        AlbumsNavKey -> AlbumsEntry(onAlbumClick, innerPadding)
-                        ArtistsNavKey -> ArtistsEntry(onArtistClick, innerPadding)
+                        FavoritesTabNavKey -> FavoritesTabScreen(
+                            innerPadding = innerPadding,
+                            onPlaylistClick = onPlaylistClick,
+                            onSongMenuClick = onSongMenuClick,
+                        )
+
+                        SearchTabNavKey -> SearchTabScreen(
+                            innerPadding = innerPadding,
+                            onSongMenuClick = onSongMenuClick,
+                            onPluginAlbumClick = onPluginAlbumClick,
+                            onPluginArtistClick = onPluginArtistClick,
+                            onPluginPlaylistClick = onPluginPlaylistClick,
+                            onOpenSettingsClick = onSettingsClick,
+                        )
+
+                        HistoryTabNavKey -> HistoryTabScreen(
+                            innerPadding = innerPadding,
+                            onSongMenuClick = onSongMenuClick,
+                        )
                     }
                 }
             }

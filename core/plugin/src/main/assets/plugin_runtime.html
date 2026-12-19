@@ -1,0 +1,1264 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<script>
+(function() {
+  "use strict";
+
+  const NativeBridge = window.NativeBridge;
+  const plugins = Object.create(null);
+  const pendingHttp = Object.create(null);
+  let httpCallSeq = 1;
+
+  // ---- UTF-8 / Base64 helpers ----
+  const textEncoder = new TextEncoder();
+  const textDecoder = new TextDecoder("utf-8", { fatal: false });
+
+  function bytesToBase64(bytes) {
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(b64 || "");
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  function utf8ToBase64(str) {
+    return bytesToBase64(textEncoder.encode(str == null ? "" : String(str)));
+  }
+
+  function base64ToUtf8(b64) {
+    return textDecoder.decode(base64ToBytes(b64));
+  }
+
+  // ---- Native HTTP Bridge for axios & webdav ----
+  window.__onHttpResponse = function(callId, success, status, statusText, headersJson, bodyText, isBase64) {
+    const cb = pendingHttp[callId];
+    if (!cb) return;
+    delete pendingHttp[callId];
+    if (!success) {
+      const err = new Error(bodyText || statusText || "Network Error");
+      err.code = status === 408 ? "ECONNABORTED" : "ERR_NETWORK";
+      err.isAxiosError = true;
+      cb.reject(err);
+      return;
+    }
+    let headers = {};
+    try {
+      headers = JSON.parse(headersJson || "{}");
+    } catch (_) {}
+    cb.resolve({
+      status: status,
+      statusText: statusText || "",
+      headers: headers,
+      bodyText: bodyText || "",
+      isBase64: !!isBase64
+    });
+  };
+
+  // ---- 1. qs ----
+  const qsMod = (function() {
+    function encodeStr(s) {
+      return encodeURIComponent(String(s));
+    }
+    function stringifyValue(prefix, val, opts) {
+      if (val === undefined) return [];
+      if (val === null) {
+        if (opts.skipNulls) return [];
+        return opts.strictNullHandling ? [encodeStr(prefix)] : [encodeStr(prefix) + "="];
+      }
+      if (Array.isArray(val)) {
+        const out = [];
+        const fmt = opts.arrayFormat || "indices";
+        for (let i = 0; i < val.length; i++) {
+          const item = val[i];
+          if (item === undefined) continue;
+          if (fmt === "comma") {
+            continue;
+          } else if (fmt === "brackets") {
+            out.push(...stringifyValue(prefix + "[]", item, opts));
+          } else if (fmt === "repeat") {
+            out.push(...stringifyValue(prefix, item, opts));
+          } else {
+            out.push(...stringifyValue(prefix + "[" + i + "]", item, opts));
+          }
+        }
+        if (fmt === "comma" && val.length > 0) {
+          out.push(encodeStr(prefix) + "=" + val.map(v => encodeStr(v)).join(","));
+        }
+        return out;
+      }
+      if (typeof val === "object" && !(val instanceof Date)) {
+        const keys = Object.keys(val);
+        if (opts.sort) keys.sort(opts.sort);
+        const out = [];
+        for (const k of keys) {
+          const childKey = opts.allowDots ? (prefix + "." + k) : (prefix + "[" + k + "]");
+          out.push(...stringifyValue(childKey, val[k], opts));
+        }
+        return out;
+      }
+      const strVal = val instanceof Date ? val.toISOString() : String(val);
+      return [encodeStr(prefix) + "=" + encodeStr(strVal)];
+    }
+
+    function stringify(obj, opts) {
+      opts = opts || {};
+      if (!obj || typeof obj !== "object") return "";
+      const keys = Object.keys(obj);
+      if (opts.sort) keys.sort(opts.sort);
+      const parts = [];
+      for (const k of keys) {
+        parts.push(...stringifyValue(k, obj[k], opts));
+      }
+      const joined = parts.join(opts.delimiter || "&");
+      return (opts.addQueryPrefix && joined) ? ("?" + joined) : joined;
+    }
+
+    function parse(str) {
+      if (!str || typeof str !== "string") return {};
+      const clean = str.startsWith("?") ? str.slice(1) : str;
+      const res = {};
+      for (const pair of clean.split("&")) {
+        if (!pair) continue;
+        const eq = pair.indexOf("=");
+        const rawKey = eq >= 0 ? pair.slice(0, eq) : pair;
+        const rawVal = eq >= 0 ? pair.slice(eq + 1) : "";
+        const k = decodeURIComponent(rawKey.replace(/\+/g, " "));
+        const v = decodeURIComponent(rawVal.replace(/\+/g, " "));
+        if (Object.prototype.hasOwnProperty.call(res, k)) {
+          if (Array.isArray(res[k])) res[k].push(v);
+          else res[k] = [res[k], v];
+        } else {
+          res[k] = v;
+        }
+      }
+      return res;
+    }
+
+    return { stringify, parse };
+  })();
+
+  // ---- 2. axios ----
+  function createAxiosInstance(defaultConfig) {
+    const defaults = Object.assign(
+      {
+        timeout: 8000,
+        headers: { common: {}, get: {}, post: {} },
+        validateStatus: function(status) { return status >= 200 && status < 300; }
+      },
+      defaultConfig || {}
+    );
+    if (!defaults.headers) defaults.headers = { common: {}, get: {}, post: {} };
+    if (!defaults.headers.common) defaults.headers.common = {};
+
+    const reqInterceptors = [];
+    const resInterceptors = [];
+
+    function mergeHeaders(base, methodHeaders, reqHeaders) {
+      const merged = {};
+      function applyObj(src) {
+        if (!src || typeof src !== "object") return;
+        for (const k of Object.keys(src)) {
+          const val = src[k];
+          if (val !== undefined && val !== null && typeof val !== "object") {
+            merged[k] = String(val);
+          }
+        }
+      }
+      applyObj(base.common);
+      applyObj(base);
+      applyObj(methodHeaders);
+      applyObj(reqHeaders);
+      return merged;
+    }
+
+    function appendParams(url, params, paramsSerializer) {
+      if (!params) return url;
+      let serialized = "";
+      if (typeof paramsSerializer === "function") {
+        serialized = paramsSerializer(params);
+      } else if (typeof URLSearchParams !== "undefined" && params instanceof URLSearchParams) {
+        serialized = params.toString();
+      } else {
+        serialized = qsMod.stringify(params);
+      }
+      if (!serialized) return url;
+      const hashIdx = url.indexOf("#");
+      const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+      const hash = hashIdx >= 0 ? url.slice(hashIdx) : "";
+      return base + (base.indexOf("?") === -1 ? "?" : "&") + serialized + hash;
+    }
+
+    async function dispatchRequest(config) {
+      let fullUrl = (config.url || "").trim();
+      if (fullUrl.startsWith("//")) {
+        fullUrl = "https:" + fullUrl;
+      } else if (config.baseURL && !/^https?:\/\//i.test(fullUrl)) {
+        fullUrl = config.baseURL.replace(/\/+$/, "") + "/" + fullUrl.replace(/^\/+/, "");
+      }
+      if (fullUrl.startsWith("//")) {
+        fullUrl = "https:" + fullUrl;
+      }
+      fullUrl = appendParams(fullUrl, config.params, config.paramsSerializer);
+
+      const method = (config.method || "GET").toUpperCase();
+      const headers = mergeHeaders(defaults.headers, defaults.headers[method.toLowerCase()], config.headers);
+
+      let bodyText = null;
+      let isBase64Body = false;
+      if (config.data !== undefined && config.data !== null) {
+        if (typeof config.data === "string") {
+          bodyText = config.data;
+        } else if (typeof URLSearchParams !== "undefined" && config.data instanceof URLSearchParams) {
+          bodyText = config.data.toString();
+          if (!hasHeaderCaseInsensitive(headers, "Content-Type")) {
+            headers["Content-Type"] = "application/x-www-form-urlencoded;charset=utf-8";
+          }
+        } else if (config.data instanceof ArrayBuffer) {
+          bodyText = bytesToBase64(new Uint8Array(config.data));
+          isBase64Body = true;
+        } else if (ArrayBuffer.isView(config.data)) {
+          bodyText = bytesToBase64(new Uint8Array(config.data.buffer, config.data.byteOffset, config.data.byteLength));
+          isBase64Body = true;
+        } else if (typeof config.data === "object") {
+          const ct = getHeaderCaseInsensitive(headers, "Content-Type") || "";
+          if (ct.includes("application/x-www-form-urlencoded")) {
+            bodyText = qsMod.stringify(config.data);
+          } else {
+            bodyText = JSON.stringify(config.data);
+            if (!hasHeaderCaseInsensitive(headers, "Content-Type")) {
+              headers["Content-Type"] = "application/json;charset=utf-8";
+            }
+          }
+        } else {
+          bodyText = String(config.data);
+        }
+      }
+
+      const timeoutMs = typeof config.timeout === "number" ? config.timeout : (defaults.timeout || 8000);
+      const responseType = (config.responseType || "json").toLowerCase();
+      const callId = "http_" + (httpCallSeq++);
+
+      const rawResp = await new Promise((resolve, reject) => {
+        pendingHttp[callId] = { resolve, reject };
+        NativeBridge.httpRequest(
+          callId,
+          method,
+          fullUrl,
+          JSON.stringify(headers),
+          bodyText,
+          isBase64Body,
+          responseType,
+          Math.max(0, Math.floor(timeoutMs))
+        );
+      });
+
+      let parsedData;
+      if (responseType === "arraybuffer") {
+        const bytes = base64ToBytes(rawResp.bodyText);
+        parsedData = bytes.buffer;
+      } else {
+        const txt = rawResp.isBase64 ? base64ToUtf8(rawResp.bodyText) : rawResp.bodyText;
+        if (responseType === "text") {
+          parsedData = txt;
+        } else {
+          try {
+            parsedData = JSON.parse(txt);
+          } catch (_) {
+            parsedData = txt;
+          }
+        }
+      }
+
+      const response = {
+        data: parsedData,
+        status: rawResp.status,
+        statusText: rawResp.statusText,
+        headers: rawResp.headers,
+        config: config
+      };
+
+      const validate = config.validateStatus || defaults.validateStatus;
+      if (typeof validate === "function" && !validate(response.status)) {
+        const err = new Error("Request failed with status code " + response.status);
+        err.response = response;
+        err.config = config;
+        err.status = response.status;
+        err.isAxiosError = true;
+        throw err;
+      }
+      return response;
+    }
+
+    async function request(urlOrConfig, maybeConfig) {
+      let config;
+      if (typeof urlOrConfig === "string") {
+        config = Object.assign({}, maybeConfig || {}, { url: urlOrConfig });
+      } else {
+        config = Object.assign({}, urlOrConfig || {});
+      }
+      config = Object.assign({ method: "GET" }, defaults, config);
+
+      for (const ic of reqInterceptors) {
+        if (ic && ic.fulfilled) {
+          config = await ic.fulfilled(config);
+        }
+      }
+      try {
+        let resp = await dispatchRequest(config);
+        for (const ic of resInterceptors) {
+          if (ic && ic.fulfilled) {
+            resp = await ic.fulfilled(resp);
+          }
+        }
+        return resp;
+      } catch (err) {
+        for (const ic of resInterceptors) {
+          if (ic && ic.rejected) {
+            err = await Promise.reject(err).catch(ic.rejected);
+            return err;
+          }
+        }
+        throw err;
+      }
+    }
+
+    function hasHeaderCaseInsensitive(headers, target) {
+      const low = target.toLowerCase();
+      return Object.keys(headers).some(k => k.toLowerCase() === low);
+    }
+
+    function getHeaderCaseInsensitive(headers, target) {
+      const low = target.toLowerCase();
+      const key = Object.keys(headers).find(k => k.toLowerCase() === low);
+      return key ? headers[key] : undefined;
+    }
+
+    const axiosFn = function(urlOrConfig, maybeConfig) {
+      return request(urlOrConfig, maybeConfig);
+    };
+    axiosFn.request = request;
+    axiosFn.defaults = defaults;
+    axiosFn.interceptors = {
+      request: {
+        use: (fulfilled, rejected) => { reqInterceptors.push({ fulfilled, rejected }); return reqInterceptors.length - 1; },
+        eject: (id) => { reqInterceptors[id] = null; }
+      },
+      response: {
+        use: (fulfilled, rejected) => { resInterceptors.push({ fulfilled, rejected }); return resInterceptors.length - 1; },
+        eject: (id) => { resInterceptors[id] = null; }
+      }
+    };
+    ["get", "delete", "head", "options"].forEach(m => {
+      axiosFn[m] = (url, cfg) => request(Object.assign({}, cfg || {}, { method: m.toUpperCase(), url }));
+    });
+    ["post", "put", "patch"].forEach(m => {
+      axiosFn[m] = (url, data, cfg) => request(Object.assign({}, cfg || {}, { method: m.toUpperCase(), url, data }));
+    });
+    axiosFn.create = (cfg) => createAxiosInstance(Object.assign({}, defaults, cfg || {}));
+    axiosFn.isAxiosError = (e) => !!(e && e.isAxiosError);
+    axiosFn.isCancel = () => false;
+    axiosFn.all = (arr) => Promise.all(arr);
+    axiosFn.spread = (cb) => (arr) => cb.apply(null, arr);
+    axiosFn.default = axiosFn;
+    return axiosFn;
+  }
+  const axiosMod = createAxiosInstance();
+
+  // ---- 3. crypto-js ----
+  const cryptoJsMod = (function() {
+    function makeWordArray(bytes) {
+      const words = [];
+      for (let i = 0; i < bytes.length; i++) {
+        words[i >>> 2] |= (bytes[i] & 0xff) << (24 - (i % 4) * 8);
+      }
+      return createWordArray(words, bytes.length);
+    }
+
+    function wordArrayToBytes(wa) {
+      const sigBytes = wa.sigBytes;
+      const words = wa.words || [];
+      const bytes = new Uint8Array(sigBytes);
+      for (let i = 0; i < sigBytes; i++) {
+        bytes[i] = (words[i >>> 2] >>> (24 - (i % 4) * 8)) & 0xff;
+      }
+      return bytes;
+    }
+
+    function createWordArray(words, sigBytes) {
+      words = words || [];
+      sigBytes = sigBytes !== undefined ? sigBytes : words.length * 4;
+      const obj = {
+        words: words,
+        sigBytes: sigBytes,
+        toString: function(encoder) {
+          return (encoder || Hex).stringify(this);
+        },
+        concat: function(other) {
+          const a = wordArrayToBytes(this);
+          const b = wordArrayToBytes(other);
+          const c = new Uint8Array(a.length + b.length);
+          c.set(a, 0);
+          c.set(b, a.length);
+          return makeWordArray(c);
+        },
+        clone: function() {
+          return createWordArray(this.words.slice(), this.sigBytes);
+        }
+      };
+      return obj;
+    }
+
+    const Hex = {
+      stringify: function(wa) {
+        const bytes = wordArrayToBytes(wa);
+        let hex = "";
+        for (let i = 0; i < bytes.length; i++) {
+          hex += bytes[i].toString(16).padStart(2, "0");
+        }
+        return hex;
+      },
+      parse: function(hexStr) {
+        const clean = String(hexStr || "").replace(/\s+/g, "");
+        const len = Math.floor(clean.length / 2);
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+          bytes[i] = parseInt(clean.substr(i * 2, 2), 16) || 0;
+        }
+        return makeWordArray(bytes);
+      }
+    };
+
+    const Utf8 = {
+      stringify: function(wa) {
+        return textDecoder.decode(wordArrayToBytes(wa));
+      },
+      parse: function(str) {
+        return makeWordArray(textEncoder.encode(String(str == null ? "" : str)));
+      }
+    };
+
+    const Base64 = {
+      stringify: function(wa) {
+        return bytesToBase64(wordArrayToBytes(wa));
+      },
+      parse: function(b64) {
+        return makeWordArray(base64ToBytes(b64));
+      }
+    };
+
+    const Latin1 = {
+      stringify: function(wa) {
+        const bytes = wordArrayToBytes(wa);
+        let s = "";
+        for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+        return s;
+      },
+      parse: function(str) {
+        const s = String(str || "");
+        const bytes = new Uint8Array(s.length);
+        for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i) & 0xff;
+        return makeWordArray(bytes);
+      }
+    };
+
+    function toInputBase64(msg) {
+      if (typeof msg === "string") return utf8ToBase64(msg);
+      if (msg && msg.words !== undefined) return Base64.stringify(msg);
+      return utf8ToBase64(String(msg || ""));
+    }
+
+    function digestFn(alg) {
+      return function(msg) {
+        const hex = NativeBridge.digestHex(alg, toInputBase64(msg));
+        return Hex.parse(hex);
+      };
+    }
+
+    function hmacFn(alg) {
+      return function(msg, key) {
+        const hex = NativeBridge.hmacHex(alg, toInputBase64(key), toInputBase64(msg));
+        return Hex.parse(hex);
+      };
+    }
+
+    function evpBytesToKey(passwordBytes, saltBytes, keyLenBytes, ivLenBytes) {
+      const totalLen = keyLenBytes + ivLenBytes;
+      const derived = new Uint8Array(totalLen);
+      let offset = 0;
+      let blockHex = "";
+      while (offset < totalLen) {
+        const prevBytes = blockHex ? wordArrayToBytes(Hex.parse(blockHex)) : new Uint8Array(0);
+        const buf = new Uint8Array(prevBytes.length + passwordBytes.length + (saltBytes ? saltBytes.length : 0));
+        buf.set(prevBytes, 0);
+        buf.set(passwordBytes, prevBytes.length);
+        if (saltBytes) buf.set(saltBytes, prevBytes.length + passwordBytes.length);
+        blockHex = NativeBridge.digestHex("MD5", bytesToBase64(buf));
+        const blockBytes = wordArrayToBytes(Hex.parse(blockHex));
+        const take = Math.min(blockBytes.length, totalLen - offset);
+        derived.set(blockBytes.subarray(0, take), offset);
+        offset += take;
+      }
+      return {
+        key: makeWordArray(derived.subarray(0, keyLenBytes)),
+        iv: makeWordArray(derived.subarray(keyLenBytes, totalLen))
+      };
+    }
+
+    function createCipher(algName, defaultKeyBytes, defaultIvBytes) {
+      function runCipher(isEncrypt, messageOrParams, keyOrPass, cfg) {
+        cfg = cfg || {};
+        const mode = cfg.mode || "CBC";
+        const padding = cfg.padding || "PKCS7";
+
+        let dataB64;
+        let saltBytes = null;
+        if (isEncrypt) {
+          dataB64 = toInputBase64(messageOrParams);
+        } else {
+          if (typeof messageOrParams === "string") {
+            const rawBytes = base64ToBytes(messageOrParams);
+            if (rawBytes.length >= 16 &&
+                rawBytes[0] === 0x53 && rawBytes[1] === 0x61 && rawBytes[2] === 0x6c &&
+                rawBytes[3] === 0x74 && rawBytes[4] === 0x65 && rawBytes[5] === 0x64 &&
+                rawBytes[6] === 0x5f && rawBytes[7] === 0x5f) {
+              saltBytes = rawBytes.subarray(8, 16);
+              dataB64 = bytesToBase64(rawBytes.subarray(16));
+            } else {
+              dataB64 = messageOrParams;
+            }
+          } else if (messageOrParams && messageOrParams.ciphertext) {
+            if (messageOrParams.salt) saltBytes = wordArrayToBytes(messageOrParams.salt);
+            dataB64 = Base64.stringify(messageOrParams.ciphertext);
+          } else {
+            dataB64 = toInputBase64(messageOrParams);
+          }
+        }
+
+        let keyB64;
+        let ivB64 = cfg.iv ? Base64.stringify(cfg.iv) : "";
+        let generatedSalt = null;
+        if (typeof keyOrPass === "string") {
+          const passBytes = textEncoder.encode(keyOrPass);
+          if (isEncrypt) {
+            generatedSalt = new Uint8Array(8);
+            crypto.getRandomValues(generatedSalt);
+            saltBytes = generatedSalt;
+          }
+          const derived = evpBytesToKey(passBytes, saltBytes, defaultKeyBytes, mode === "ECB" ? 0 : defaultIvBytes);
+          keyB64 = Base64.stringify(derived.key);
+          if (!ivB64 && mode !== "ECB") ivB64 = Base64.stringify(derived.iv);
+        } else {
+          keyB64 = toInputBase64(keyOrPass);
+        }
+
+        const outB64 = NativeBridge.cipherB64(algName, mode, padding, keyB64, ivB64, dataB64, isEncrypt);
+        if (!isEncrypt) {
+          return Base64.parse(outB64);
+        }
+        const ciphertextWa = Base64.parse(outB64);
+        const cipherParams = {
+          ciphertext: ciphertextWa,
+          salt: generatedSalt ? makeWordArray(generatedSalt) : null,
+          iv: ivB64 ? Base64.parse(ivB64) : null,
+          key: keyB64 ? Base64.parse(keyB64) : null,
+          toString: function(fmt) {
+            if (fmt && fmt.stringify) return fmt.stringify(this);
+            if (this.salt) {
+              const header = textEncoder.encode("Salted__");
+              const sBytes = wordArrayToBytes(this.salt);
+              const ctBytes = wordArrayToBytes(this.ciphertext);
+              const out = new Uint8Array(8 + sBytes.length + ctBytes.length);
+              out.set(header, 0);
+              out.set(sBytes, 8);
+              out.set(ctBytes, 16);
+              return bytesToBase64(out);
+            }
+            return Base64.stringify(this.ciphertext);
+          }
+        };
+        return cipherParams;
+      }
+
+      return {
+        encrypt: (msg, key, cfg) => runCipher(true, msg, key, cfg),
+        decrypt: (cp, key, cfg) => runCipher(false, cp, key, cfg)
+      };
+    }
+
+    return {
+      lib: {
+        WordArray: {
+          create: createWordArray,
+          random: function(nBytes) {
+            const b = new Uint8Array(nBytes);
+            crypto.getRandomValues(b);
+            return makeWordArray(b);
+          }
+        }
+      },
+      enc: { Utf8, Base64, Hex, Latin1 },
+      format: {
+        Hex: {
+          stringify: (cp) => Hex.stringify(cp.ciphertext),
+          parse: (s) => ({ ciphertext: Hex.parse(s) })
+        },
+        OpenSSL: {
+          stringify: (cp) => cp.toString(),
+          parse: (s) => ({ ciphertext: Base64.parse(s) })
+        }
+      },
+      mode: { CBC: "CBC", ECB: "ECB", CTR: "CTR", CFB: "CFB", OFB: "OFB" },
+      pad: { Pkcs7: "PKCS7", PKCS7: "PKCS7", ZeroPadding: "ZeroPadding", NoPadding: "NoPadding", Iso10126: "ISO10126" },
+      MD5: digestFn("MD5"),
+      SHA1: digestFn("SHA-1"),
+      SHA256: digestFn("SHA-256"),
+      SHA512: digestFn("SHA-512"),
+      HmacMD5: hmacFn("HmacMD5"),
+      HmacSHA1: hmacFn("HmacSHA1"),
+      HmacSHA256: hmacFn("HmacSHA256"),
+      HmacSHA512: hmacFn("HmacSHA512"),
+      PBKDF2: function(password, salt, cfg) {
+        cfg = cfg || {};
+        const keySizeWords = cfg.keySize || 4;
+        const iterations = cfg.iterations || 1;
+        const hashAlg = cfg.hasher === "SHA256" ? "PBKDF2WithHmacSHA256"
+          : cfg.hasher === "SHA512" ? "PBKDF2WithHmacSHA512" : "PBKDF2WithHmacSHA1";
+        const b64 = NativeBridge.pbkdf2B64(toInputBase64(password), toInputBase64(salt), iterations, keySizeWords * 4, hashAlg);
+        return Base64.parse(b64);
+      },
+      algo: { SHA1: "SHA1", SHA256: "SHA256", SHA512: "SHA512", MD5: "MD5" },
+      AES: createCipher("AES", 32, 16),
+      DES: createCipher("DES", 8, 8),
+      TripleDES: createCipher("DESede", 24, 8),
+      RC4: createCipher("RC4", 16, 0)
+    };
+  })();
+
+  // ---- 4. cheerio ----
+  const cheerioMod = (function() {
+    const parser = new DOMParser();
+
+    function load(html) {
+      const doc = parser.parseFromString(String(html || ""), "text/html");
+
+      function CheerioObj(nodes) {
+        const arr = [];
+        for (let i = 0; i < nodes.length; i++) {
+          if (nodes[i]) arr.push(nodes[i]);
+        }
+        this.length = arr.length;
+        for (let i = 0; i < arr.length; i++) this[i] = arr[i];
+      }
+
+      const proto = CheerioObj.prototype;
+      proto._nodes = function() {
+        const out = [];
+        for (let i = 0; i < this.length; i++) out.push(this[i]);
+        return out;
+      };
+      proto.find = function(selector) {
+        const found = [];
+        for (let i = 0; i < this.length; i++) {
+          const el = this[i];
+          if (el && el.querySelectorAll) {
+            const list = el.querySelectorAll(selector);
+            for (let j = 0; j < list.length; j++) {
+              if (!found.includes(list[j])) found.push(list[j]);
+            }
+          }
+        }
+        return new CheerioObj(found);
+      };
+      proto.each = function(fn) {
+        for (let i = 0; i < this.length; i++) {
+          if (fn.call(this[i], i, this[i]) === false) break;
+        }
+        return this;
+      };
+      proto.map = function(fn) {
+        const out = [];
+        for (let i = 0; i < this.length; i++) {
+          const val = fn.call(this[i], i, this[i]);
+          if (val !== null && val !== undefined) out.push(val);
+        }
+        return {
+          get: () => out,
+          toArray: () => out
+        };
+      };
+      proto.text = function() {
+        let s = "";
+        for (let i = 0; i < this.length; i++) s += (this[i].textContent || "");
+        return s;
+      };
+      proto.html = function() {
+        return this.length > 0 ? (this[0].innerHTML || "") : null;
+      };
+      proto.attr = function(name) {
+        if (this.length === 0) return undefined;
+        const val = this[0].getAttribute ? this[0].getAttribute(name) : undefined;
+        return val === null ? undefined : val;
+      };
+      proto.data = function(name) {
+        if (!name) return this[0] && this[0].dataset ? Object.assign({}, this[0].dataset) : {};
+        return this.attr("data-" + name);
+      };
+      proto.prop = function(name) {
+        return this.length > 0 ? this[0][name] : undefined;
+      };
+      proto.val = function() {
+        return this.length > 0 ? (this[0].value !== undefined ? this[0].value : this.attr("value")) : undefined;
+      };
+      proto.eq = function(idx) {
+        const i = idx < 0 ? this.length + idx : idx;
+        return new CheerioObj(i >= 0 && i < this.length ? [this[i]] : []);
+      };
+      proto.first = function() { return this.eq(0); };
+      proto.last = function() { return this.eq(this.length - 1); };
+      proto.slice = function(start, end) { return new CheerioObj(this._nodes().slice(start, end)); };
+      proto.get = function(idx) {
+        if (idx === undefined) return this._nodes();
+        const i = idx < 0 ? this.length + idx : idx;
+        return this[i];
+      };
+      proto.toArray = function() { return this._nodes(); };
+      proto.children = function(selector) {
+        const out = [];
+        for (let i = 0; i < this.length; i++) {
+          const ch = this[i].children || [];
+          for (let j = 0; j < ch.length; j++) {
+            if (!selector || ch[j].matches(selector)) out.push(ch[j]);
+          }
+        }
+        return new CheerioObj(out);
+      };
+      proto.parent = function() {
+        const out = [];
+        for (let i = 0; i < this.length; i++) {
+          const p = this[i].parentElement;
+          if (p && !out.includes(p)) out.push(p);
+        }
+        return new CheerioObj(out);
+      };
+      proto.next = function() {
+        const out = [];
+        for (let i = 0; i < this.length; i++) {
+          if (this[i].nextElementSibling) out.push(this[i].nextElementSibling);
+        }
+        return new CheerioObj(out);
+      };
+      proto.prev = function() {
+        const out = [];
+        for (let i = 0; i < this.length; i++) {
+          if (this[i].previousElementSibling) out.push(this[i].previousElementSibling);
+        }
+        return new CheerioObj(out);
+      };
+      proto.siblings = function(selector) {
+        const out = [];
+        for (let i = 0; i < this.length; i++) {
+          const p = this[i].parentElement;
+          if (!p) continue;
+          const ch = p.children;
+          for (let j = 0; j < ch.length; j++) {
+            if (ch[j] !== this[i] && (!selector || ch[j].matches(selector)) && !out.includes(ch[j])) {
+              out.push(ch[j]);
+            }
+          }
+        }
+        return new CheerioObj(out);
+      };
+      proto.hasClass = function(cls) {
+        for (let i = 0; i < this.length; i++) {
+          if (this[i].classList && this[i].classList.contains(cls)) return true;
+        }
+        return false;
+      };
+      proto.filter = function(selectorOrFn) {
+        const out = this._nodes().filter((el, idx) =>
+          typeof selectorOrFn === "function" ? selectorOrFn.call(el, idx, el) : (el.matches && el.matches(selectorOrFn))
+        );
+        return new CheerioObj(out);
+      };
+
+      function $(selector, context) {
+        if (!selector) return new CheerioObj([]);
+        if (selector instanceof CheerioObj) return selector;
+        if (typeof selector === "object" && selector.nodeType) return new CheerioObj([selector]);
+        if (typeof selector === "string") {
+          const trimmed = selector.trim();
+          if (trimmed.startsWith("<")) {
+            const tmp = parser.parseFromString(trimmed, "text/html");
+            return new CheerioObj(Array.from(tmp.body.children));
+          }
+          const ctxNodes = context ? $(context)._nodes() : [doc];
+          const found = [];
+          for (const ctx of ctxNodes) {
+            if (ctx && ctx.querySelectorAll) {
+              const list = ctx.querySelectorAll(selector);
+              for (let j = 0; j < list.length; j++) {
+                if (!found.includes(list[j])) found.push(list[j]);
+              }
+            }
+          }
+          return new CheerioObj(found);
+        }
+        return new CheerioObj([]);
+      }
+
+      $.html = function(el) {
+        if (el) return $(el).html();
+        return doc.documentElement ? doc.documentElement.outerHTML : "";
+      };
+      $.text = function(el) { return $(el).text(); };
+      $.root = function() { return new CheerioObj([doc.documentElement]); };
+      return $;
+    }
+
+    return { load };
+  })();
+
+  // ---- 5. he ----
+  const heMod = (function() {
+    const textarea = document.createElement("textarea");
+    function decode(str) {
+      if (!str) return "";
+      textarea.innerHTML = String(str);
+      return textarea.value;
+    }
+    function escape(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#x27;");
+    }
+    function unescape(str) { return decode(str); }
+    function encode(str) { return escape(str); }
+    return { decode, encode, escape, unescape };
+  })();
+
+  // ---- 6. dayjs ----
+  const dayjsMod = (function() {
+    function Dayjs(date) {
+      this.$d = date instanceof Date ? new Date(date.getTime()) : (date === undefined ? new Date() : new Date(date));
+    }
+    const p = Dayjs.prototype;
+    p.valueOf = function() { return this.$d.getTime(); };
+    p.unix = function() { return Math.floor(this.$d.getTime() / 1000); };
+    p.toDate = function() { return new Date(this.$d.getTime()); };
+    p.toISOString = function() { return this.$d.toISOString(); };
+    p.year = function() { return this.$d.getFullYear(); };
+    p.month = function() { return this.$d.getMonth(); };
+    p.date = function() { return this.$d.getDate(); };
+    p.day = function() { return this.$d.getDay(); };
+    p.hour = function() { return this.$d.getHours(); };
+    p.minute = function() { return this.$d.getMinutes(); };
+    p.second = function() { return this.$d.getSeconds(); };
+    p.millisecond = function() { return this.$d.getMilliseconds(); };
+    p.add = function(val, unit) {
+      const d = new Date(this.$d.getTime());
+      const u = String(unit || "ms").toLowerCase().replace(/s$/, "");
+      if (u === "year" || u === "y") d.setFullYear(d.getFullYear() + val);
+      else if (u === "month" || u === "m") d.setMonth(d.getMonth() + val);
+      else if (u === "week" || u === "w") d.setDate(d.getDate() + val * 7);
+      else if (u === "day" || u === "d") d.setDate(d.getDate() + val);
+      else if (u === "hour" || u === "h") d.setHours(d.getHours() + val);
+      else if (u === "minute") d.setMinutes(d.getMinutes() + val);
+      else if (u === "second" || u === "s") d.setSeconds(d.getSeconds() + val);
+      else d.setMilliseconds(d.getMilliseconds() + val);
+      return new Dayjs(d);
+    };
+    p.subtract = function(val, unit) { return this.add(-val, unit); };
+    p.startOf = function(unit) {
+      const d = new Date(this.$d.getTime());
+      const u = String(unit || "").toLowerCase().replace(/s$/, "");
+      if (u === "year" || u === "y") { d.setMonth(0, 1); d.setHours(0, 0, 0, 0); }
+      else if (u === "month" || u === "m") { d.setDate(1); d.setHours(0, 0, 0, 0); }
+      else if (u === "day" || u === "d") { d.setHours(0, 0, 0, 0); }
+      else if (u === "hour" || u === "h") { d.setMinutes(0, 0, 0); }
+      else if (u === "minute") { d.setSeconds(0, 0); }
+      else if (u === "second" || u === "s") { d.setMilliseconds(0); }
+      return new Dayjs(d);
+    };
+    p.endOf = function(unit) {
+      const d = new Date(this.$d.getTime());
+      const u = String(unit || "").toLowerCase().replace(/s$/, "");
+      if (u === "year" || u === "y") { d.setMonth(11, 31); d.setHours(23, 59, 59, 999); }
+      else if (u === "month" || u === "m") { d.setMonth(d.getMonth() + 1, 0); d.setHours(23, 59, 59, 999); }
+      else if (u === "day" || u === "d") { d.setHours(23, 59, 59, 999); }
+      else if (u === "hour" || u === "h") { d.setMinutes(59, 59, 999); }
+      else if (u === "minute") { d.setSeconds(59, 999); }
+      else if (u === "second" || u === "s") { d.setMilliseconds(999); }
+      return new Dayjs(d);
+    };
+    p.isBefore = function(other) { return this.valueOf() < dayjs(other).valueOf(); };
+    p.isAfter = function(other) { return this.valueOf() > dayjs(other).valueOf(); };
+    p.isSame = function(other) { return this.valueOf() === dayjs(other).valueOf(); };
+    p.diff = function(other, unit) {
+      const ms = this.valueOf() - dayjs(other).valueOf();
+      const u = String(unit || "ms").toLowerCase().replace(/s$/, "");
+      if (u === "second" || u === "s") return Math.trunc(ms / 1000);
+      if (u === "minute") return Math.trunc(ms / 60000);
+      if (u === "hour" || u === "h") return Math.trunc(ms / 3600000);
+      if (u === "day" || u === "d") return Math.trunc(ms / 86400000);
+      return ms;
+    };
+    p.format = function(fmt) {
+      if (!fmt) return this.$d.toISOString();
+      const d = this.$d;
+      const pad2 = n => String(n).padStart(2, "0");
+      const map = {
+        YYYY: String(d.getFullYear()),
+        YY: String(d.getFullYear()).slice(-2),
+        MM: pad2(d.getMonth() + 1),
+        M: String(d.getMonth() + 1),
+        DD: pad2(d.getDate()),
+        D: String(d.getDate()),
+        HH: pad2(d.getHours()),
+        H: String(d.getHours()),
+        mm: pad2(d.getMinutes()),
+        m: String(d.getMinutes()),
+        ss: pad2(d.getSeconds()),
+        s: String(d.getSeconds()),
+        SSS: String(d.getMilliseconds()).padStart(3, "0")
+      };
+      return fmt.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|m|ss|s|SSS/g, m => map[m]);
+    };
+
+    function dayjs(date) {
+      if (date instanceof Dayjs) return new Dayjs(date.$d);
+      return new Dayjs(date);
+    }
+    dayjs.unix = (sec) => new Dayjs(sec * 1000);
+    dayjs.extend = () => dayjs;
+    return dayjs;
+  })();
+
+  // ---- 7. big-integer ----
+  const bigIntMod = (function() {
+    function parseBig(v, base) {
+      if (v && v._isBigInt) return v.val;
+      if (typeof v === "bigint") return v;
+      if (typeof v === "number") return BigInt(Math.trunc(v));
+      const s = String(v || "0").trim();
+      if (!base || base === 10) return BigInt(s);
+      if (base === 16) return BigInt((s.startsWith("-") ? "-0x" + s.slice(1) : "0x" + s));
+      if (base === 8) return BigInt((s.startsWith("-") ? "-0o" + s.slice(1) : "0o" + s));
+      if (base === 2) return BigInt((s.startsWith("-") ? "-0b" + s.slice(1) : "0b" + s));
+      let acc = 0n;
+      const b = BigInt(base);
+      const neg = s.startsWith("-");
+      for (let i = neg ? 1 : 0; i < s.length; i++) {
+        acc = acc * b + BigInt(parseInt(s[i], base));
+      }
+      return neg ? -acc : acc;
+    }
+
+    function BigInteger(v, base) {
+      this._isBigInt = true;
+      this.val = parseBig(v, base);
+    }
+    const p = BigInteger.prototype;
+    p.add = p.plus = function(n) { return new BigInteger(this.val + parseBig(n)); };
+    p.subtract = p.minus = function(n) { return new BigInteger(this.val - parseBig(n)); };
+    p.multiply = p.times = function(n) { return new BigInteger(this.val * parseBig(n)); };
+    p.divide = p.over = function(n) { return new BigInteger(this.val / parseBig(n)); };
+    p.mod = p.remainder = function(n) { return new BigInteger(this.val % parseBig(n)); };
+    p.abs = function() { return new BigInteger(this.val < 0n ? -this.val : this.val); };
+    p.negate = function() { return new BigInteger(-this.val); };
+    p.pow = function(n) { return new BigInteger(this.val ** parseBig(n)); };
+    p.modPow = function(exp, mod) {
+      let e = parseBig(exp), m = parseBig(mod), base = ((this.val % m) + m) % m, res = 1n;
+      while (e > 0n) {
+        if (e & 1n) res = (res * base) % m;
+        base = (base * base) % m;
+        e >>= 1n;
+      }
+      return new BigInteger(res);
+    };
+    p.shiftLeft = function(n) { return new BigInteger(this.val << parseBig(n)); };
+    p.shiftRight = function(n) { return new BigInteger(this.val >> parseBig(n)); };
+    p.and = function(n) { return new BigInteger(this.val & parseBig(n)); };
+    p.or = function(n) { return new BigInteger(this.val | parseBig(n)); };
+    p.xor = function(n) { return new BigInteger(this.val ^ parseBig(n)); };
+    p.isZero = function() { return this.val === 0n; };
+    p.isPositive = function() { return this.val > 0n; };
+    p.isNegative = function() { return this.val < 0n; };
+    p.isEven = function() { return (this.val & 1n) === 0n; };
+    p.isOdd = function() { return (this.val & 1n) === 1n; };
+    p.equals = p.eq = function(n) { return this.val === parseBig(n); };
+    p.notEquals = p.neq = function(n) { return this.val !== parseBig(n); };
+    p.greater = p.gt = function(n) { return this.val > parseBig(n); };
+    p.greaterOrEquals = p.geq = function(n) { return this.val >= parseBig(n); };
+    p.lesser = p.lt = function(n) { return this.val < parseBig(n); };
+    p.lesserOrEquals = p.leq = function(n) { return this.val <= parseBig(n); };
+    p.compare = function(n) { const b = parseBig(n); return this.val < b ? -1 : (this.val > b ? 1 : 0); };
+    p.toString = function(radix) { return this.val.toString(radix || 10); };
+    p.toJSNumber = p.valueOf = function() { return Number(this.val); };
+
+    function bigInt(v, base) { return new BigInteger(v, base); }
+    bigInt.zero = new BigInteger(0n);
+    bigInt.one = new BigInteger(1n);
+    bigInt.minusOne = new BigInteger(-1n);
+    bigInt.isInstance = (x) => !!(x && x._isBigInt);
+    return bigInt;
+  })();
+
+  // ---- 8. webdav ----
+  const webdavMod = (function() {
+    const xmlParser = new DOMParser();
+    function joinPath(baseUrl, path) {
+      const b = baseUrl.replace(/\/+$/, "");
+      const p = (path || "/").startsWith("/") ? path : "/" + path;
+      return b + p.split("/").map(seg => encodeURIComponent(decodeURIComponent(seg))).join("/");
+    }
+    function createClient(remoteUrl, options) {
+      options = options || {};
+      const defaultHeaders = Object.assign({}, options.headers || {});
+      if (options.username !== undefined && options.password !== undefined) {
+        defaultHeaders["Authorization"] = "Basic " + utf8ToBase64(options.username + ":" + options.password);
+      }
+
+      async function propfind(path, depth) {
+        const url = joinPath(remoteUrl, path);
+        const headers = Object.assign({
+          Depth: String(depth),
+          "Content-Type": "application/xml; charset=utf-8"
+        }, defaultHeaders);
+        const body = '<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>';
+        const resp = await axiosMod.request({
+          url: url,
+          method: "PROPFIND",
+          headers: headers,
+          data: body,
+          responseType: "text",
+          timeout: 10000
+        });
+        const doc = xmlParser.parseFromString(resp.data || "", "application/xml");
+        const responses = doc.getElementsByTagNameNS("*", "response");
+        const results = [];
+        for (let i = 0; i < responses.length; i++) {
+          const r = responses[i];
+          const hrefEl = r.getElementsByTagNameNS("*", "href")[0];
+          const href = hrefEl ? decodeURIComponent(hrefEl.textContent || "") : "";
+          const propEl = r.getElementsByTagNameNS("*", "prop")[0];
+          if (!propEl) continue;
+          const isCollection = propEl.getElementsByTagNameNS("*", "collection").length > 0;
+          const lenEl = propEl.getElementsByTagNameNS("*", "getcontentlength")[0];
+          const modEl = propEl.getElementsByTagNameNS("*", "getlastmodified")[0];
+          const mimeEl = propEl.getElementsByTagNameNS("*", "getcontenttype")[0];
+          const cleanHref = href.replace(/\/+$/, "");
+          const basename = cleanHref.split("/").pop() || "/";
+          results.push({
+            filename: cleanHref || "/",
+            basename: basename,
+            lastmod: modEl ? modEl.textContent : "",
+            size: lenEl ? Number(lenEl.textContent || 0) : 0,
+            type: isCollection ? "directory" : "file",
+            mime: mimeEl ? mimeEl.textContent : undefined
+          });
+        }
+        return results;
+      }
+
+      return {
+        getDirectoryContents: async function(path) {
+          const items = await propfind(path || "/", 1);
+          const reqPath = (path || "/").replace(/\/+$/, "") || "/";
+          return items.filter(item => {
+            const norm = (item.filename || "").replace(/\/+$/, "") || "/";
+            return norm !== reqPath && !(reqPath === "/" && norm === "");
+          });
+        },
+        stat: async function(path) {
+          const items = await propfind(path || "/", 0);
+          return items[0] || null;
+        },
+        exists: async function(path) {
+          try {
+            await propfind(path || "/", 0);
+            return true;
+          } catch (_) {
+            return false;
+          }
+        },
+        getFileDownloadLink: function(path) {
+          return joinPath(remoteUrl, path);
+        },
+        getFileContents: async function(path, opts) {
+          opts = opts || {};
+          const url = joinPath(remoteUrl, path);
+          const resp = await axiosMod.get(url, {
+            headers: defaultHeaders,
+            responseType: opts.format === "text" ? "text" : "arraybuffer",
+            timeout: 10000
+          });
+          return resp.data;
+        },
+        getHeaders: function() { return Object.assign({}, defaultHeaders); }
+      };
+    }
+    return { createClient };
+  })();
+
+  const builtinPackages = {
+    "axios": axiosMod,
+    "crypto-js": cryptoJsMod,
+    "cheerio": cheerioMod,
+    "dayjs": dayjsMod,
+    "qs": qsMod,
+    "he": heMod,
+    "big-integer": bigIntMod,
+    "webdav": webdavMod
+  };
+
+  function requireShim(name) {
+    if (Object.prototype.hasOwnProperty.call(builtinPackages, name)) {
+      return builtinPackages[name];
+    }
+    throw new Error("Module not found: " + name);
+  }
+
+  function resolvePluginExport(rawExports) {
+    if (!rawExports) return null;
+    if (rawExports.__esModule && rawExports.default && typeof rawExports.platform !== "string") {
+      return rawExports.default;
+    }
+    return rawExports;
+  }
+
+  function isFn(obj, name) {
+    return typeof obj[name] === "function";
+  }
+
+  window.__loadPlugin = function(pluginKey, code, configJson) {
+    const cfg = JSON.parse(configJson || "{}");
+    const moduleObj = { exports: {} };
+    const envObj = {
+      appVersion: cfg.appVersion || "1.3.0",
+      os: "android",
+      lang: cfg.lang || "zh",
+      capabilities: Object.freeze({ structuredLyric: true }),
+      getUserVariables: function() {
+        return Object.assign({}, (plugins[pluginKey] && plugins[pluginKey].userVariableValues) || cfg.userVariableValues || {});
+      }
+    };
+
+    const fn = new Function(
+      "module",
+      "exports",
+      "require",
+      "env",
+      "\"use strict\";\n" + code + "\nreturn module.exports;"
+    );
+    const returned = fn(moduleObj, moduleObj.exports, requireShim, envObj);
+    const plugin = resolvePluginExport(returned || moduleObj.exports);
+    if (!plugin || typeof plugin !== "object") {
+      throw new Error("Invalid plugin export");
+    }
+
+    const platform = typeof plugin.platform === "string" ? plugin.platform.trim() : "";
+    if (!platform) throw new Error("Plugin 'platform' is required");
+    if (platform === "本地") throw new Error("Plugin 'platform' cannot be '本地'");
+
+    plugins[pluginKey] = {
+      plugin: plugin,
+      userVariableValues: Object.assign({}, cfg.userVariableValues || {})
+    };
+
+    const hints = plugin.hints && typeof plugin.hints === "object" ? {
+      importMusicItem: Array.isArray(plugin.hints.importMusicItem) ? plugin.hints.importMusicItem.map(String) : [],
+      importPlaylist: Array.isArray(plugin.hints.importPlaylist)
+        ? plugin.hints.importPlaylist.map(String)
+        : (Array.isArray(plugin.hints.importMusicSheet) ? plugin.hints.importMusicSheet.map(String) : [])
+    } : {};
+
+    const meta = {
+      platform: platform,
+      author: typeof plugin.author === "string" ? plugin.author : "",
+      version: typeof plugin.version === "string" ? plugin.version : "0.0.0",
+      srcUrl: typeof plugin.srcUrl === "string" ? plugin.srcUrl : null,
+      cacheControl: typeof plugin.cacheControl === "string" ? plugin.cacheControl : null,
+      supportedSearchType: Array.isArray(plugin.supportedSearchType) ? plugin.supportedSearchType.map(String) : [],
+      hints: hints,
+      userVariables: Array.isArray(plugin.userVariables) ? plugin.userVariables : [],
+      capabilities: {
+        hasSearch: isFn(plugin, "search"),
+        hasGetMediaSource: isFn(plugin, "getMediaSource"),
+        hasGetMusicInfo: isFn(plugin, "getMusicInfo"),
+        hasGetLyric: isFn(plugin, "getLyric"),
+        hasGetAlbumInfo: isFn(plugin, "getAlbumInfo"),
+        hasGetPlaylistInfo: isFn(plugin, "getPlaylistInfo") || isFn(plugin, "getMusicSheetInfo"),
+        hasGetArtistWorks: isFn(plugin, "getArtistWorks"),
+        hasImportMusicItem: isFn(plugin, "importMusicItem"),
+        hasImportPlaylist: isFn(plugin, "importPlaylist") || isFn(plugin, "importMusicSheet"),
+        hasGetTopLists: isFn(plugin, "getTopLists"),
+        hasGetTopListDetail: isFn(plugin, "getTopListDetail"),
+        hasGetRecommendPlaylistTags: isFn(plugin, "getRecommendPlaylistTags") || isFn(plugin, "getRecommendSheetTags"),
+        hasGetRecommendPlaylistsByTag: isFn(plugin, "getRecommendPlaylistsByTag") || isFn(plugin, "getRecommendSheetsByTag"),
+        hasGetMusicComments: isFn(plugin, "getMusicComments")
+      }
+    };
+    return JSON.stringify(meta);
+  };
+
+  window.__updateUserVariables = function(pluginKey, varsJson) {
+    if (plugins[pluginKey]) {
+      plugins[pluginKey].userVariableValues = JSON.parse(varsJson || "{}");
+    }
+  };
+
+  window.__unloadPlugin = function(pluginKey) {
+    delete plugins[pluginKey];
+  };
+
+  window.__invokePlugin = async function(callId, pluginKey, method, argsJson) {
+    try {
+      const entry = plugins[pluginKey];
+      if (!entry) throw new Error("Plugin not loaded: " + pluginKey);
+      const plugin = entry.plugin;
+
+      let fnName = method;
+      if (typeof plugin[fnName] !== "function") {
+        if (method === "getPlaylistInfo" && typeof plugin.getMusicSheetInfo === "function") fnName = "getMusicSheetInfo";
+        else if (method === "importPlaylist" && typeof plugin.importMusicSheet === "function") fnName = "importMusicSheet";
+        else if (method === "getRecommendPlaylistTags" && typeof plugin.getRecommendSheetTags === "function") fnName = "getRecommendSheetTags";
+        else if (method === "getRecommendPlaylistsByTag" && typeof plugin.getRecommendSheetsByTag === "function") fnName = "getRecommendSheetsByTag";
+        else throw new Error("Method not supported: " + method);
+      }
+
+      const args = JSON.parse(argsJson || "[]");
+      const result = await plugin[fnName].apply(plugin, args);
+
+      // Compatibility alias normalization on return
+      if (method === "getPlaylistInfo" && result && result.sheetItem && !result.playlistItem) {
+        result.playlistItem = result.sheetItem;
+      }
+
+      const serialized = result === undefined ? "null" : JSON.stringify(result);
+      NativeBridge.onInvokeResult(callId, true, serialized, null);
+    } catch (e) {
+      const msg = e && (e.message || e.toString) ? (e.message || e.toString()) : String(e);
+      NativeBridge.onInvokeResult(callId, false, null, msg);
+    }
+  };
+})();
+</script>
+</head>
+<body></body>
+</html>

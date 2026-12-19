@@ -10,4 +10,17 @@ data class PlaylistNavKey(
     val playlistUuid: Uuid,
 ) : NavKey
 
+@Serializable
+data class PluginPlaylistNavKey(
+    val platform: String,
+    val playlistId: String,
+    val isTopList: Boolean = false,
+) : NavKey
+
 fun Navigator.navigateToPlaylist(playlistUuid: Uuid) = navigate(PlaylistNavKey(playlistUuid))
+
+fun Navigator.navigateToPluginPlaylist(
+    platform: String,
+    playlistId: String,
+    isTopList: Boolean = false,
+) = navigate(PluginPlaylistNavKey(platform, playlistId, isTopList))

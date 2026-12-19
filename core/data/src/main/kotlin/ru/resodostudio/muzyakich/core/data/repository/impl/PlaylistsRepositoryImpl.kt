@@ -13,14 +13,18 @@ import ru.resodostudio.muzyakich.core.common.MuzDispatchers.IO
 import ru.resodostudio.muzyakich.core.data.model.asEntity
 import ru.resodostudio.muzyakich.core.data.model.asExternalModel
 import ru.resodostudio.muzyakich.core.data.repository.PlaylistsRepository
+import ru.resodostudio.muzyakich.core.data.repository.PluginRepository
+import ru.resodostudio.muzyakich.core.data.repository.SongsRepository
 import ru.resodostudio.muzyakich.core.database.dao.PlaylistDao
 import ru.resodostudio.muzyakich.core.database.dao.SongDao
 import ru.resodostudio.muzyakich.core.database.model.PlaylistSongCrossRef
 import ru.resodostudio.muzyakich.core.database.model.SongEntity
 import ru.resodostudio.muzyakich.core.mediastore.MediaStoreDataSource
 import ru.resodostudio.muzyakich.core.mediastore.model.asExternalModel
+import ru.resodostudio.muzyakich.core.model.LOCAL_PLATFORM
 import ru.resodostudio.muzyakich.core.model.Playlist
 import ru.resodostudio.muzyakich.core.model.PlaylistSong
+import ru.resodostudio.muzyakich.core.model.Song
 import java.io.File
 import javax.inject.Inject
 import kotlin.uuid.Uuid
@@ -29,6 +33,8 @@ internal class PlaylistsRepositoryImpl @Inject constructor(
     private val playlistDao: PlaylistDao,
     private val songDao: SongDao,
     private val mediaStoreDataSource: MediaStoreDataSource,
+    private val pluginRepository: PluginRepository,
+    private val songsRepository: SongsRepository,
     @ApplicationContext private val context: Context,
     @Dispatcher(IO) private val ioDispatcher: CoroutineDispatcher,
 ) : PlaylistsRepository {
@@ -40,17 +46,12 @@ internal class PlaylistsRepositoryImpl @Inject constructor(
             mediaStoreDataSource.songs,
         ) { playlistWithSongs, crossRefs, mediaStoreSongs ->
             playlistWithSongs?.let {
+                val msMap = mediaStoreSongs.associateBy { ms -> ms.mediaId }
                 val playlistSongs = crossRefs.mapNotNull { crossRef ->
                     val songEntity = it.songs
                         .find { entity -> entity.uuid == crossRef.songUuid }
                         ?: return@mapNotNull null
-                    val song = mediaStoreSongs
-                        .find { mediaStoreSong -> mediaStoreSong.mediaId == songEntity.mediaId }
-                        ?.asExternalModel(
-                            isFavorite = songEntity.isFavorite,
-                            playCount = songEntity.playCount,
-                        )
-                        ?: return@mapNotNull null
+                    val song = resolveEntityToSong(songEntity, msMap) ?: return@mapNotNull null
 
                     PlaylistSong(
                         uuid = crossRef.uuid,
@@ -69,6 +70,7 @@ internal class PlaylistsRepositoryImpl @Inject constructor(
             playlistDao.getAllPlaylistSongCrossRefs(),
             mediaStoreDataSource.songs,
         ) { playlistsWithSongs, allCrossRefs, mediaStoreSongs ->
+            val msMap = mediaStoreSongs.associateBy { ms -> ms.mediaId }
             playlistsWithSongs.map { playlistWithSongs ->
                 val playlistCrossRefs = allCrossRefs
                     .filter { it.playlistUuid == playlistWithSongs.playlist.uuid }
@@ -76,13 +78,7 @@ internal class PlaylistsRepositoryImpl @Inject constructor(
                     val songEntity = playlistWithSongs.songs
                         .find { entity -> entity.uuid == crossRef.songUuid }
                         ?: return@mapNotNull null
-                    val song = mediaStoreSongs
-                        .find { mediaStoreSong -> mediaStoreSong.mediaId == songEntity.mediaId }
-                        ?.asExternalModel(
-                            isFavorite = songEntity.isFavorite,
-                            playCount = songEntity.playCount,
-                        )
-                        ?: return@mapNotNull null
+                    val song = resolveEntityToSong(songEntity, msMap) ?: return@mapNotNull null
 
                     PlaylistSong(
                         uuid = crossRef.uuid,
@@ -92,6 +88,18 @@ internal class PlaylistsRepositoryImpl @Inject constructor(
 
                 playlistWithSongs.playlist.asExternalModel(songs = playlistSongs)
             }
+        }
+    }
+
+    private fun resolveEntityToSong(
+        entity: SongEntity,
+        msMap: Map<String, ru.resodostudio.muzyakich.core.mediastore.model.MediaStoreSong>,
+    ): Song? {
+        val ms = msMap[entity.mediaId]
+        return when {
+            ms != null -> ms.asExternalModel(isFavorite = entity.isFavorite, playCount = entity.playCount)
+            entity.platform != LOCAL_PLATFORM && entity.title.isNotEmpty() -> entity.asPluginSong()
+            else -> null
         }
     }
 
@@ -114,6 +122,7 @@ internal class PlaylistsRepositoryImpl @Inject constructor(
         val finalPlaylist = playlist.copy(coverFilePath = finalCoverPath)
 
         val crossRefs = finalPlaylist.songs.mapIndexed { index, playlistSong ->
+            songsRepository.ensureSongSaved(playlistSong.song)
             PlaylistSongCrossRef(
                 uuid = playlistSong.uuid,
                 playlistUuid = finalPlaylist.uuid,
@@ -132,6 +141,7 @@ internal class PlaylistsRepositoryImpl @Inject constructor(
     }
 
     override suspend fun addSongToPlaylist(playlistUuid: Uuid, songMediaId: String, position: Int) {
+        pluginRepository.getCachedSong(songMediaId)?.let { songsRepository.ensureSongSaved(it) }
         playlistDao.upsertPlaylistSongCrossRefs(
             listOf(
                 PlaylistSongCrossRef(
@@ -144,6 +154,12 @@ internal class PlaylistsRepositoryImpl @Inject constructor(
         )
     }
 
+    override suspend fun addSongToPlaylist(playlistUuid: Uuid, song: Song, position: Int) {
+        pluginRepository.cacheSongs(listOf(song))
+        songsRepository.ensureSongSaved(song)
+        addSongToPlaylist(playlistUuid, song.mediaId, position)
+    }
+
     override suspend fun removeSongFromPlaylist(playlistSongUuid: Uuid) {
         playlistDao.deletePlaylistSongCrossRefAndShiftPositions(playlistSongUuid)
     }
@@ -153,6 +169,7 @@ internal class PlaylistsRepositoryImpl @Inject constructor(
         val songUuid = songEntity?.uuid ?: Uuid.random()
 
         if (songEntity == null) {
+            val cached = pluginRepository.getCachedSong(songMediaId)
             songDao.upsertSong(
                 SongEntity(
                     uuid = songUuid,
@@ -160,6 +177,15 @@ internal class PlaylistsRepositoryImpl @Inject constructor(
                     isFavorite = false,
                     playCount = 0,
                     lastPlayed = null,
+                    platform = cached?.platform ?: LOCAL_PLATFORM,
+                    externalId = cached?.externalId.orEmpty(),
+                    title = cached?.title.orEmpty(),
+                    artist = cached?.artist.orEmpty(),
+                    album = cached?.album.orEmpty(),
+                    artworkUri = cached?.artworkUri.orEmpty(),
+                    mediaUri = cached?.mediaUri.orEmpty(),
+                    duration = cached?.duration ?: 0L,
+                    rawJson = cached?.rawJson,
                 )
             )
         }

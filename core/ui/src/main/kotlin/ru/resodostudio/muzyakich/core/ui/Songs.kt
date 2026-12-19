@@ -94,20 +94,29 @@ fun SongItem(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (shouldShowArtwork) {
+                        val validArtwork = song.artworkUri.trim()
+                            .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                            ?.let { if (it.startsWith("//")) "https:$it" else it }
                         SubcomposeAsyncImage(
                             modifier = Modifier.matchParentSize(),
                             model = ImageRequest.Builder(LocalContext.current)
-                                .data(song.artworkUri)
+                                .data(validArtwork)
                                 .size(128)
-                                .memoryCacheKey("${song.mediaUri}_${song.dateModified}")
-                                .diskCacheKey("${song.mediaUri}_${song.dateModified}")
+                                .apply {
+                                    if (validArtwork != null) {
+                                        memoryCacheKey("${song.mediaId}_${validArtwork}_${song.dateModified}")
+                                        diskCacheKey("${song.mediaId}_${validArtwork}_${song.dateModified}")
+                                    }
+                                }
                                 .build(),
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             error = {
                                 Box(
                                     contentAlignment = Alignment.Center,
-                                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
                                 ) {
                                     Icon(
                                         imageVector = MuzIcons.Rounded.MusicNote,
@@ -237,10 +246,15 @@ fun LazyGridScope.songsInfo(
             songs.size,
             songs.size,
         )
-        val overallDuration = totalDurationMs.asFormattedDuration()
-        val sizeOnDisk = Formatter.formatShortFileSize(LocalContext.current, totalSizeBytes)
-
-        val infoParts = listOf(count, overallDuration, sizeOnDisk)
+        val infoParts = buildList {
+            add(count)
+            if (totalDurationMs > 0L) {
+                add(totalDurationMs.asFormattedDuration())
+            }
+            if (totalSizeBytes > 0L) {
+                add(Formatter.formatShortFileSize(LocalContext.current, totalSizeBytes))
+            }
+        }
         Text(
             text = infoParts.joinToString(),
             modifier = modifier

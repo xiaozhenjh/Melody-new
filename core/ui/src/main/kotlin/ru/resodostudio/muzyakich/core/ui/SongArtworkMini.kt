@@ -21,13 +21,20 @@ fun SongArtworkMini(
     artworkUri: String?,
     modifier: Modifier = Modifier,
 ) {
+    val validArtworkUri = artworkUri?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+    val normalizedUri = if (validArtworkUri?.startsWith("//") == true) "https:$validArtworkUri" else validArtworkUri
+    val context = LocalContext.current
     SubcomposeAsyncImage(
         modifier = modifier,
-        model = ImageRequest.Builder(LocalContext.current)
-            .data(artworkUri)
+        model = ImageRequest.Builder(context)
+            .data(normalizedUri)
             .size(256)
-            .placeholderMemoryCacheKey(artworkUri)
-            .memoryCacheKey(artworkUri)
+            .apply {
+                if (normalizedUri != null) {
+                    placeholderMemoryCacheKey(normalizedUri)
+                    memoryCacheKey(normalizedUri)
+                }
+            }
             .build(),
         contentScale = ContentScale.Crop,
         contentDescription = null,

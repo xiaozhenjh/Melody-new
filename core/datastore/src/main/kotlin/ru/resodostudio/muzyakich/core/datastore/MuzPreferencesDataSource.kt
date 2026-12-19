@@ -8,6 +8,7 @@ import ru.resodostudio.muzyakich.core.model.DarkThemeConfig.DARK
 import ru.resodostudio.muzyakich.core.model.DarkThemeConfig.FOLLOW_SYSTEM
 import ru.resodostudio.muzyakich.core.model.DarkThemeConfig.LIGHT
 import ru.resodostudio.muzyakich.core.model.FilterConfig
+import ru.resodostudio.muzyakich.core.model.PluginQuality
 import ru.resodostudio.muzyakich.core.model.SortBy
 import ru.resodostudio.muzyakich.core.model.SortOrder
 import ru.resodostudio.muzyakich.core.model.UserData
@@ -49,7 +50,9 @@ class MuzPreferencesDataSource @Inject constructor(
                         SortByProto.SORT_BY_TITLE -> SortBy.TITLE
                     },
                     shouldFilterFavorites = it.shouldFilterFavorites,
-                )
+                ),
+                preferredQuality = PluginQuality.fromKey(it.preferredQuality),
+                allowPluginDowngrade = it.allowPluginDowngrade,
             )
         }
 
@@ -105,6 +108,34 @@ class MuzPreferencesDataSource @Inject constructor(
         runCatching {
             userPreferences.updateData {
                 it.copy { this.shouldFilterFavorites = shouldFilterFavorites }
+            }
+        }
+    }
+
+    suspend fun setPreferredQuality(quality: PluginQuality) {
+        runCatching {
+            userPreferences.updateData {
+                it.copy { this.preferredQuality = quality.key }
+            }
+        }
+    }
+
+    suspend fun setAllowPluginDowngrade(allow: Boolean) {
+        runCatching {
+            userPreferences.updateData {
+                it.copy { this.allowPluginDowngrade = allow }
+            }
+        }
+    }
+
+    val defaultSubscriptionSeeded = userPreferences.data
+        .catch { emit(getCustomInstance()) }
+        .map { it.defaultSubscriptionSeeded }
+
+    suspend fun setDefaultSubscriptionSeeded() {
+        runCatching {
+            userPreferences.updateData {
+                it.copy { this.defaultSubscriptionSeeded = true }
             }
         }
     }

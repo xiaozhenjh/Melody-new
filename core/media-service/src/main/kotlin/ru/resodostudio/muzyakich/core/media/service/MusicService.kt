@@ -4,7 +4,9 @@ import android.app.PendingIntent
 import android.app.TaskStackBuilder
 import android.content.Intent
 import android.media.audiofx.AudioEffect
+import android.util.Log
 import androidx.annotation.OptIn
+import androidx.core.net.toUri
 import androidx.core.os.bundleOf
 import androidx.media3.cast.CastPlayer
 import androidx.media3.common.AudioAttributes
@@ -13,7 +15,11 @@ import androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC
 import androidx.media3.common.C.USAGE_MEDIA
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import androidx.media3.session.CommandButton
@@ -21,10 +27,26 @@ import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import ru.resodostudio.muzyakich.core.common.Constants.TARGET_ACTIVITY_NAME
+import ru.resodostudio.muzyakich.core.common.Dispatcher
+import ru.resodostudio.muzyakich.core.common.MuzDispatchers.IO
+import ru.resodostudio.muzyakich.core.common.MuzDispatchers.Main
+import ru.resodostudio.muzyakich.core.common.di.ApplicationScope
+import ru.resodostudio.muzyakich.core.data.repository.PluginRepository
+import ru.resodostudio.muzyakich.core.data.repository.SongsRepository
+import ru.resodostudio.muzyakich.core.data.repository.UserDataRepository
 import ru.resodostudio.muzyakich.core.media.notification.MusicNotificationProvider
+import java.io.IOException
 import javax.inject.Inject
 import ru.resodostudio.muzyakich.core.locales.R as localesR
+
+private const val TAG = "MusicService"
 
 @OptIn(UnstableApi::class)
 @AndroidEntryPoint
@@ -39,11 +61,37 @@ internal class MusicService : MediaLibraryService() {
     @Inject
     lateinit var playCountTracker: PlayCountTracker
 
+    @Inject
+    lateinit var pluginRepository: PluginRepository
+
+    @Inject
+    lateinit var songsRepository: SongsRepository
+
+    @Inject
+    lateinit var userDataRepository: UserDataRepository
+
+    @Inject
+    lateinit var okHttpClient: OkHttpClient
+
+    @Inject
+    @ApplicationScope
+    lateinit var applicationScope: CoroutineScope
+
+    @Inject
+    @Dispatcher(IO)
+    lateinit var ioDispatcher: CoroutineDispatcher
+
+    @Inject
+    @Dispatcher(Main)
+    lateinit var mainDispatcher: CoroutineDispatcher
+
     private val musicSessionCallback = MusicSessionCallback()
 
     private var mediaLibrarySession: MediaLibrarySession? = null
 
     private var exoPlayer: ExoPlayer? = null
+
+    private var lastRecordedHistoryMediaId: String? = null
 
     private val castPlayerListener = object : Player.Listener {
 
@@ -65,8 +113,56 @@ internal class MusicService : MediaLibraryService() {
                 player.currentPosition < 1000L
             ) {
                 playCountTracker.resetLastIncrementedMediaId()
+                recordTransitionHistoryAndEnrich(player)
+            }
+            if (Player.EVENT_PLAY_WHEN_READY_CHANGED in events && player.playWhenReady) {
+                recordTransitionHistoryAndEnrich(player)
             }
             playCountTracker.updatePlayCountTracking(player)
+        }
+    }
+
+    private fun recordTransitionHistoryAndEnrich(player: Player) {
+        val currentItem = player.currentMediaItem ?: return
+        val mediaId = currentItem.mediaId
+        if (mediaId.isBlank()) return
+        val index = player.currentMediaItemIndex
+        val shouldRecordHistory = mediaId != lastRecordedHistoryMediaId && player.playWhenReady
+        if (shouldRecordHistory) {
+            lastRecordedHistoryMediaId = mediaId
+        }
+        applicationScope.launch(ioDispatcher) {
+            runCatching {
+                val song = pluginRepository.getCachedSong(mediaId)
+                    ?: songsRepository.getSong(mediaId).first()
+                    ?: return@launch
+                if (shouldRecordHistory) {
+                    songsRepository.recordPlayback(song)
+                }
+                if (song.isPluginSong) {
+                    val enriched = pluginRepository.getMusicInfo(song).getOrNull()
+                    if (enriched != null && enriched != song) {
+                        songsRepository.ensureSongSaved(enriched)
+                        launch(mainDispatcher) {
+                            val p = exoPlayer ?: return@launch
+                            if (index in 0 until p.mediaItemCount && p.getMediaItemAt(index).mediaId == mediaId) {
+                                val existing = p.getMediaItemAt(index)
+                                val updatedMeta = existing.mediaMetadata.buildUpon()
+                                    .setTitle(enriched.title)
+                                    .setArtist(enriched.artist)
+                                    .setArtworkUri(enriched.artworkUri.takeIf { it.isNotBlank() }?.toUri())
+                                    .build()
+                                p.replaceMediaItem(
+                                    index,
+                                    existing.buildUpon().setMediaMetadata(updatedMeta).build(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to record history or enrich metadata for $mediaId", err)
+            }
         }
     }
 
@@ -116,13 +212,26 @@ internal class MusicService : MediaLibraryService() {
 
         player.addListener(castPlayerListener)
 
-        val sessionActivityPendingIntent = TaskStackBuilder.create(this).run {
-            addNextIntent(Intent(this@MusicService, Class.forName(TARGET_ACTIVITY_NAME)))
-            getPendingIntent(0, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        }
+        val sessionActivityPendingIntent = runCatching {
+            val launchIntent = runCatching {
+                Intent(this@MusicService, Class.forName(TARGET_ACTIVITY_NAME))
+            }.getOrElse {
+                packageManager.getLaunchIntentForPackage(packageName)
+            } ?: return@runCatching null
+            TaskStackBuilder.create(this).run {
+                addNextIntent(launchIntent)
+                getPendingIntent(0, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to build session activity PendingIntent", err)
+        }.getOrNull()
 
         mediaLibrarySession = MediaLibrarySession.Builder(this, player, musicSessionCallback)
-            .setSessionActivity(sessionActivityPendingIntent)
+            .apply {
+                if (sessionActivityPendingIntent != null) {
+                    setSessionActivity(sessionActivityPendingIntent)
+                }
+            }
             .build()
             .also { mediaLibrarySession ->
                 mediaLibrarySession.sessionExtras = bundleOf(
@@ -140,7 +249,43 @@ internal class MusicService : MediaLibraryService() {
             .setUsage(USAGE_MEDIA)
             .build()
 
+        val okHttpDataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
+        val upstreamFactory = DefaultDataSource.Factory(this, okHttpDataSourceFactory)
+        val resolvingFactory = ResolvingDataSource.Factory(upstreamFactory) { dataSpec ->
+            if (dataSpec.uri.scheme != "plugin") {
+                return@Factory dataSpec
+            }
+            val mediaId = dataSpec.uri.getQueryParameter("mediaId")
+                ?: throw IOException("Missing plugin mediaId")
+            val resolved = try {
+                runBlocking {
+                    val song = pluginRepository.getCachedSong(mediaId)
+                        ?: songsRepository.getSong(mediaId).first()
+                        ?: throw IOException("Song not found: $mediaId")
+                    val preferredQuality = userDataRepository.userData.first().preferredQuality
+                    pluginRepository.resolveMediaSource(song, preferredQuality).getOrThrow()
+                }
+            } catch (io: IOException) {
+                throw io
+            } catch (t: Throwable) {
+                throw IOException("Failed to resolve plugin media source: ${t.message}", t)
+            }
+            val mergedHeaders = LinkedHashMap<String, String>()
+            mergedHeaders.putAll(dataSpec.httpRequestHeaders)
+            mergedHeaders.putAll(resolved.headers)
+            val hasUaInHeaders = mergedHeaders.keys.any { it.equals("User-Agent", ignoreCase = true) }
+            val userAgent = resolved.userAgent
+            if (!hasUaInHeaders && !userAgent.isNullOrBlank()) {
+                mergedHeaders["User-Agent"] = userAgent
+            }
+            dataSpec.buildUpon()
+                .setUri(resolved.url.toUri())
+                .setHttpRequestHeaders(mergedHeaders)
+                .build()
+        }
+
         val exoPlayerInstance = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -149,9 +294,14 @@ internal class MusicService : MediaLibraryService() {
         exoPlayerInstance.shuffleOrder = CustomShuffleOrder(0)
         exoPlayer = exoPlayerInstance
 
-        return CastPlayer.Builder(this)
-            .setLocalPlayer(exoPlayerInstance)
-            .build()
+        return runCatching {
+            CastPlayer.Builder(this)
+                .setLocalPlayer(exoPlayerInstance)
+                .build()
+        }.getOrElse { err ->
+            Log.w(TAG, "CastPlayer unavailable, falling back to local ExoPlayer", err)
+            exoPlayerInstance
+        }
     }
 
     @OptIn(UnstableApi::class)

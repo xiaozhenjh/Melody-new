@@ -4,10 +4,14 @@ import androidx.room3.ColumnTypeConverters
 import androidx.room3.Database
 import androidx.room3.RoomDatabase
 import ru.resodostudio.muzyakich.core.database.dao.PlaylistDao
+import ru.resodostudio.muzyakich.core.database.dao.PluginDao
 import ru.resodostudio.muzyakich.core.database.dao.SongDao
+import ru.resodostudio.muzyakich.core.database.dao.SubscriptionDao
 import ru.resodostudio.muzyakich.core.database.model.PlaylistEntity
 import ru.resodostudio.muzyakich.core.database.model.PlaylistSongCrossRef
+import ru.resodostudio.muzyakich.core.database.model.PluginEntity
 import ru.resodostudio.muzyakich.core.database.model.SongEntity
+import ru.resodostudio.muzyakich.core.database.model.SubscriptionEntity
 import ru.resodostudio.muzyakich.core.database.util.InstantConverter
 import ru.resodostudio.muzyakich.core.database.util.UuidConverter
 
@@ -16,8 +20,10 @@ import ru.resodostudio.muzyakich.core.database.util.UuidConverter
         SongEntity::class,
         PlaylistEntity::class,
         PlaylistSongCrossRef::class,
+        PluginEntity::class,
+        SubscriptionEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 @ColumnTypeConverters(
@@ -29,4 +35,8 @@ internal abstract class MuzDatabase : RoomDatabase() {
     abstract fun songDao(): SongDao
 
     abstract fun playlistDao(): PlaylistDao
+
+    abstract fun pluginDao(): PluginDao
+
+    abstract fun subscriptionDao(): SubscriptionDao
 }

@@ -61,12 +61,15 @@ internal fun QueueItem(
                 )
             },
             leadingContent = {
+                val validArtwork = song.artworkUri.trim()
+                    .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                    ?.let { if (it.startsWith("//")) "https:$it" else it }
                 SubcomposeAsyncImage(
                     modifier = Modifier
                         .size(56.dp)
                         .clip(MaterialTheme.shapes.medium),
                     model = ImageRequest.Builder(LocalContext.current)
-                        .data(song.artworkUri)
+                        .data(validArtwork)
                         .size(128)
                         .build(),
                     contentDescription = null,
@@ -74,7 +77,9 @@ internal fun QueueItem(
                     error = {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+                            modifier = Modifier
+                                .size(56.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
                         ) {
                             Icon(
                                 imageVector = MuzIcons.Rounded.MusicNote,

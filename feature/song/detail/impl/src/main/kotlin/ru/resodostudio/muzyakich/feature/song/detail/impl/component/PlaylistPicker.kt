@@ -71,7 +71,7 @@ internal fun PlaylistPicker(
                         onConfirm(
                             selectedPlaylist.uuid,
                             songMediaId,
-                            selectedPlaylistState!!.songs.size,
+                            selectedPlaylist.songs.size,
                         )
                     }
                     onDismiss()

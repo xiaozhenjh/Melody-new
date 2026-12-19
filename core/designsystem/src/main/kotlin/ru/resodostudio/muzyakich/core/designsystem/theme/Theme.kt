@@ -292,8 +292,11 @@ fun MuzTheme(
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as Activity).window
-            window.isNavigationBarContrastEnforced = false
+            val window = generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<Activity>()
+                .firstOrNull()
+                ?.window
+            window?.isNavigationBarContrastEnforced = false
         }
     }
 
@@ -375,7 +378,10 @@ private fun rememberArtworkThemeData(artworkUri: String?): ArtworkThemeData? {
     var themeData by remember(artworkUri) { mutableStateOf<ArtworkThemeData?>(null) }
 
     LaunchedEffect(artworkUri) {
-        if (artworkUri == null) {
+        val validArtwork = artworkUri?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?.let { if (it.startsWith("//")) "https:$it" else it }
+        if (validArtwork == null) {
             themeData = null
             return@LaunchedEffect
         }
@@ -383,7 +389,7 @@ private fun rememberArtworkThemeData(artworkUri: String?): ArtworkThemeData? {
         themeData = withContext(Dispatchers.IO) {
             runCatching {
                 val request = ImageRequest.Builder(context)
-                    .data(artworkUri)
+                    .data(validArtwork)
                     .size(128, 128)
                     .allowHardware(false)
                     .build()

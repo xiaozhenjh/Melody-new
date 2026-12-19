@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -19,6 +20,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +38,7 @@ import ru.resodostudio.muzyakich.core.common.Constants.DEFAULT_INDEX
 import ru.resodostudio.muzyakich.core.common.Constants.DEFAULT_POSITION_MS
 import ru.resodostudio.muzyakich.core.common.Dispatcher
 import ru.resodostudio.muzyakich.core.common.MuzDispatchers.Main
+import ru.resodostudio.muzyakich.core.data.repository.PluginRepository
 import ru.resodostudio.muzyakich.core.media.service.util.asMediaItem
 import ru.resodostudio.muzyakich.core.media.service.util.asPlaybackState
 import ru.resodostudio.muzyakich.core.media.service.util.asQueueSong
@@ -47,6 +50,7 @@ import javax.inject.Singleton
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
 
+private const val TAG = "MusicServiceConnection"
 private const val QUEUE_MUTATION_SUPPRESSION_MS = 300L
 private const val QUEUE_INSTANCE_ID_KEY = "ru.resodostudio.muzyakich.QUEUE_INSTANCE_ID"
 
@@ -54,6 +58,7 @@ private const val QUEUE_INSTANCE_ID_KEY = "ru.resodostudio.muzyakich.QUEUE_INSTA
 class MusicServiceConnection @Inject constructor(
     @ApplicationContext context: Context,
     @Dispatcher(Main) mainDispatcher: CoroutineDispatcher,
+    private val pluginRepository: PluginRepository,
 ) {
     val nowPlayingState: StateFlow<NowPlayingState>
         field = MutableStateFlow(NowPlayingState())
@@ -64,7 +69,11 @@ class MusicServiceConnection @Inject constructor(
     val audioSessionId: StateFlow<Int?>
         field = MutableStateFlow(null)
 
-    private val coroutineScope = CoroutineScope(mainDispatcher + SupervisorJob())
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e(TAG, "Unhandled error in MusicServiceConnection coroutine", throwable)
+    }
+
+    private val coroutineScope = CoroutineScope(mainDispatcher + SupervisorJob() + exceptionHandler)
 
     private var playingQueueUpdateJob: Job? = null
     private var queueUpdatesSuppressedUntil: Long = 0L
@@ -75,12 +84,16 @@ class MusicServiceConnection @Inject constructor(
 
     init {
         coroutineScope.launch {
-            val controller = MediaController.Builder(
-                context,
-                SessionToken(context, ComponentName(context, MusicService::class.java)),
-            ).buildAsync().await().apply { addListener(PlayerListener()) }
-
-            playerState.value = controller
+            runCatching {
+                MediaController.Builder(
+                    context,
+                    SessionToken(context, ComponentName(context, MusicService::class.java)),
+                ).buildAsync().await().apply { addListener(PlayerListener()) }
+            }.onSuccess { controller ->
+                playerState.value = controller
+            }.onFailure { throwable ->
+                Log.e(TAG, "Failed to connect to MusicService", throwable)
+            }
         }
     }
 
@@ -113,6 +126,7 @@ class MusicServiceConnection @Inject constructor(
         startPositionMs: Long = DEFAULT_POSITION_MS,
         shuffle: Boolean = false,
     ) {
+        pluginRepository.cacheSongs(songs)
         coroutineScope.launch {
             val controller = playerState.filterNotNull().first()
             controller.shuffleModeEnabled = shuffle
@@ -132,6 +146,7 @@ class MusicServiceConnection @Inject constructor(
     }
 
     fun playSongsNext(songs: List<Song>) {
+        pluginRepository.cacheSongs(songs)
         coroutineScope.launch {
             val controller = playerState.filterNotNull().first()
             val mediaItems = songs.map { it.asMediaItem().withQueueInstanceId() }
